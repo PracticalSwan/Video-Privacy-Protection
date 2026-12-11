@@ -73,4 +73,7 @@ ffmpeg -v error -n -f lavfi -i color=c=gray:size=640x360:rate=12:duration=1 -an 
 Raw video is stored only under ignored samples/raw/. Annotations fixed before inference in samples/b07_annotations.json. Five comparison screenshots contain licensed originals; private evaluation should omit --comparisons.
 
 ## Course submission media
-The submission (not the source repository) includes `samples/processed_sample.mp4`, the processed 12–14 second excerpt from the Crew-1 source, and actual comparison/UI screenshots derived from the same source. Modifications: excerpt selection, 640×360 scaling, 12 FPS fixture preparation, audio removal, privacy-region blurring; comparison screenshots also show reference/prediction rectangles. Credit: NASA Kennedy Space Center, 15 November 2020, [original source and rights](https://commons.wikimedia.org/wiki/File:NASA%27s_SpaceX_Crew-1-_Astronauts_Suit_Up_for_Launch_8B404g4vgEE.webm). Original panels are not anonymized. The processed sample is a demonstration, not a guarantee of anonymity.
+
+The course submission is separate from the source repository. Its results report identifies the actual processed sample and screenshots included in the ZIP.
+
+NASA evaluation footage and comparison/UI screenshots: NASA Kennedy Space Center, 15 November 2020, [source and rights](https://commons.wikimedia.org/wiki/File:NASA%27s_SpaceX_Crew-1-_Astronauts_Suit_Up_for_Launch_8B404g4vgEE.webm). Excerpt selection, scaling, frame-rate normalization, audio removal and blurring are modifications. Original comparison panels are not anonymized; no endorsement is implied. Review processed media before sharing.
