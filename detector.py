@@ -40,6 +40,18 @@ def _clip_box(x1, y1, x2, y2, score, w: int, h: int, threshold: float) -> Box | 
     return math.floor(x1), math.floor(y1), math.ceil(x2), math.ceil(y2), float(score)
 
 
+# One detection-only gamma correction for dim inputs; the source and output
+# pixels are never brightened. Skip essentially black frames.
+_GAMMA_LUT = np.rint(255 * np.sqrt(np.arange(256) / 255)).astype(np.uint8)
+
+
+def _brighten_if_dim(image):
+    b, g, r, _ = cv2.mean(image)
+    if 8 < .114*b + .587*g + .299*r < 80:
+        return cv2.LUT(image, _GAMMA_LUT)
+    return None
+
+
 class Detector:
     """Reuse local models; output integer half-open xyxy boxes and confidence.
 
@@ -74,8 +86,9 @@ class Detector:
         except Exception as exc:
             raise DetectionError(f'Failed to load local detection models: {exc}') from exc
 
-    def _predict_people(self, frame):
+    def _predict_people(self, frame, imgsz=None):
         return self._person.predict(source=frame, classes=[0], conf=self.person_conf,
+                                    imgsz=imgsz or (960 if max(frame.shape[:2]) > 640 else 640),
                                     device=self.device, verbose=False, save=False,
                                     show=False, stream=False)
 
@@ -85,8 +98,19 @@ class Detector:
         if not w or not h:
             raise ValueError('Cannot detect people in an empty frame')
         frame = np.ascontiguousarray(frame)
+        boxes = self._detect_people_once(frame)
+        if not boxes and max(w, h) > 640:
+            boxes = self._detect_people_once(frame, imgsz=640)
+        if not boxes:
+            brighter = _brighten_if_dim(frame)
+            if brighter is not None:
+                boxes = self._detect_people_once(brighter)
+        return boxes
+
+    def _detect_people_once(self, frame, imgsz=None):
+        h, w = frame.shape[:2]
         try:
-            results = self._predict_people(frame)
+            results = self._predict_people(frame) if imgsz is None else self._predict_people(frame, imgsz)
         except Exception as exc:
             if not (self._auto and self.device == 'cuda'):
                 raise DetectionError(f'YOLO inference failed on {self.device}: {exc}') from exc
@@ -94,7 +118,7 @@ class Detector:
             try:
                 self._person.to('cpu')  # Ultralytics resets its predictor on device transfer.
                 self.device = 'cpu'
-                results = self._predict_people(frame)
+                results = self._predict_people(frame) if imgsz is None else self._predict_people(frame, imgsz)
             except Exception as cpu_exc:
                 raise DetectionError(f'YOLO CUDA and CPU fallback failed: {cpu_exc}') from cpu_exc
         try:
@@ -119,18 +143,35 @@ class Detector:
         if not w or not h:
             return []
         try:
-            self._face.setInputSize((w, h))
-            _, faces = self._face.detect(np.ascontiguousarray(roi))
-            if faces is None:
-                return []
-            if faces.ndim != 2 or faces.shape[1] != 15:
-                raise ValueError('Expected YuNet face rows of shape (N, 15)')
-            boxes = []
-            for row in faces:
-                x, y, width, height = map(float, row[:4])
-                box = _clip_box(x, y, x + width, y + height, float(row[14]), w, h, self.face_conf)
-                if box is not None:
-                    boxes.append(box)
+            def infer(image):
+                ih, iw = image.shape[:2]
+                self._face.setInputSize((iw, ih))
+                _, faces = self._face.detect(np.ascontiguousarray(image))
+                if faces is None:
+                    return []
+                if faces.ndim != 2 or faces.shape[1] != 15:
+                    raise ValueError('Expected YuNet face rows of shape (N, 15)')
+                boxes = []
+                for row in faces:
+                    x, y, width, height = map(float, row[:4])
+                    box = _clip_box(x*w/iw, y*h/ih, (x+width)*w/iw,
+                                    (y+height)*h/ih, float(row[14]), w, h, self.face_conf)
+                    if box is not None:
+                        boxes.append(box)
+                return boxes
+
+            boxes = infer(roi)
+            # YuNet's training range is approximately 10-300 px per face.
+            # Retry large ROIs at a smaller scale only after a valid miss.
+            if not boxes and max(w, h) > 480:
+                scale = 320 / max(w, h)
+                smaller = cv2.resize(roi, (max(1, round(w*scale)), max(1, round(h*scale))),
+                                     interpolation=cv2.INTER_AREA)
+                boxes = infer(smaller)
+            if not boxes:
+                brighter = _brighten_if_dim(roi)
+                if brighter is not None:
+                    boxes = infer(brighter)
             return boxes
         except Exception as exc:
             raise DetectionError(f'YuNet inference failed: {exc}') from exc

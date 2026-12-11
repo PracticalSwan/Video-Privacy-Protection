@@ -209,3 +209,63 @@ def test_bent_fallback_covers_lower_head():
     frame=np.zeros((360,640,3),np.uint8)
     d=stub([(392,119,640,354,.9)], [[]])
     assert estimate_regions(frame,d)==[((392,119,640,225),'fallback')]
+
+
+def test_large_closeup_face_below_center_cutoff():
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    d = stub([(494,423,1291,1080,.91)], [[(207,150,657,657,.85)]])
+    regions = estimate_regions(frame, d)
+    assert len(regions) == 1 and regions[0][1] == 'face'
+    x1,y1,x2,y2 = regions[0][0]
+    assert x1 <= 701 and y1 <= 573 and x2 >= 1151 and y2 == 1080
+
+
+def test_bottom_cropped_rear_head_and_neck_fallback():
+    frame = np.zeros((1080, 1920, 3), np.uint8)
+    d = stub([(603,588,1007,1080,.88)], [[]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'fallback' and x2 == 1007 and y2 >= 965
+
+
+def test_large_profile_padding_is_bounded():
+    frame = np.zeros((1080,1920,3),np.uint8)
+    d = stub([(0,0,1000,1000,.9)], [[(500,200,680,500,.9)]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'face' and x2-x1 <= 480 and x1 <= 500 and x2 >= 680
+
+
+def test_large_blur_reduces_low_frequency_facial_detail():
+    # A broad stripe is deliberately larger than the old capped kernel's sigma.
+    frame = np.zeros((900,900,3),np.uint8)
+    frame[:,400:500] = 255
+    out = blur_regions(frame,[((0,0,900,900),'face')])
+    assert out[450,450,0] < 120
+
+
+def test_small_face_preserves_conservative_neck_margin(frame):
+    d = stub([(20,10,100,90,.9)], [[(16,10,36,30,.95)]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'face' and x1 <= 31 and x2 >= 61 and y2 >= 51
+
+
+def test_tight_upper_body_face_keeps_neck_coverage():
+    frame = np.zeros((1080,1920,3),np.uint8)
+    d = stub([(589,556,1221,1080,.91)], [[(209,101,431,385,.94)]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'face' and y2 == 1080
+
+
+def test_tall_side_cropped_person_covers_visible_neck():
+    frame = np.zeros((1080,1920,3),np.uint8)
+    d = stub([(1479,163,1920,1078,.87)],[[]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'fallback' and x2 == 1920 and 535 <= y2 <= 575
+
+
+@pytest.mark.parametrize('box', [(1480,160,1919,1078,.9),(1,160,440,1078,.9)])
+def test_near_side_boundary_uses_crop_fallback(box):
+    frame = np.zeros((1080,1920,3),np.uint8)
+    d = stub([box],[[]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'fallback' and y2 >= 530
+    assert (x1,x2) == (box[0],box[2])

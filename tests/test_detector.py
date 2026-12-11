@@ -257,3 +257,59 @@ def test_real_auto_recovers_from_simulated_cuda_failure(licensed_photo, monkeypa
     assert calls == ['cuda', 'cpu']
     assert d.device == 'cpu' and d._person.predictor.device.type == 'cpu'
     _assert_real_detections(d, licensed_photo)
+
+
+def test_high_resolution_person_inference(backend):
+    person, _, _, _ = backend
+    d = Detector()
+    _rows(person, [[10,20,300,500,.9,0]])
+    d.detect_people(np.zeros((1080,1920,3), np.uint8))
+    assert person.predict.call_count == 1
+    assert person.predict.call_args.kwargs['imgsz'] == 960
+
+
+def test_large_roi_retries_at_smaller_scale(backend):
+    _, face, _, _ = backend
+    row = np.array([[100,80,80,100] + [0.]*10 + [.9]],dtype=np.float32)
+    face.detect.side_effect = [(1,None),(1,row)]
+    boxes = Detector().detect_faces(np.zeros((640,800,3),np.uint8))
+    assert face.setInputSize.call_args_list[-1].args == ((320,256),)
+    assert boxes[0][:4] == (250,200,450,450)
+
+
+def test_dim_face_retry_uses_brightened_image(backend):
+    _, face, _, _ = backend
+    row = np.array([[10,10,20,20] + [0.]*10 + [.9]],dtype=np.float32)
+    face.detect.side_effect = [(1,None),(1,row)]
+    roi = np.full((80,100,3),35,np.uint8)
+    boxes = Detector().detect_faces(roi)
+    assert boxes[0][:4] == (10,10,30,30)
+    assert face.detect.call_args.args[0].mean() > roi.mean()
+
+
+def test_dim_person_retry_uses_brightened_image(backend):
+    person, _, _, _ = backend
+    empty = SimpleNamespace(boxes=SimpleNamespace(data=torch.empty((0,6))))
+    found = SimpleNamespace(boxes=SimpleNamespace(data=torch.tensor([[10,10,50,70,.8,0]])))
+    person.predict.side_effect = [[empty],[found]]
+    frame = np.full((80,100,3),35,np.uint8)
+    boxes = Detector().detect_people(frame)
+    assert boxes[0][:4] == (10,10,50,70)
+    assert person.predict.call_args.kwargs['source'].mean() > frame.mean()
+
+
+def test_high_resolution_miss_retries_original_threshold_at_640(backend):
+    person, _, _, _ = backend
+    empty = SimpleNamespace(boxes=SimpleNamespace(data=torch.empty((0,6))))
+    found = SimpleNamespace(boxes=SimpleNamespace(data=torch.tensor([[10,20,300,500,.8,0]])))
+    person.predict.side_effect = [[empty],[found]]
+    boxes = Detector().detect_people(np.full((1080,1920,3),110,np.uint8))
+    assert boxes[0][:4] == (10,20,300,500)
+    assert [c.kwargs['imgsz'] for c in person.predict.call_args_list] == [960,640]
+    assert all(c.kwargs['conf'] == .35 for c in person.predict.call_args_list)
+
+
+def test_high_resolution_empty_frame_stays_empty(backend):
+    person, _, _, _ = backend
+    assert Detector().detect_people(np.zeros((1080,1920,3),np.uint8)) == []
+    assert [c.kwargs['imgsz'] for c in person.predict.call_args_list] == [960,640]

@@ -46,7 +46,7 @@ def _clip(bounds, w: int, h: int) -> Bounds | None:
 def estimate_regions(frame: np.ndarray, detector) -> list[Region]:
     """Estimate face-expanded or fallback regions in full-frame coordinates.
 
-    Retain all plausible upper-person faces (not only the highest score).
+    Retain all plausible upper-person faces, including large cropped faces.
     A valid empty face result triggers fallback; inference errors propagate.
     Coordinates are half-open. Margins may extend beyond the person box but
     never the frame. One fallback per person lacking an accepted face.
@@ -74,22 +74,32 @@ def _estimate_with_counts(frame, detector):
             if fb is None:
                 continue
             fx1, fy1, fx2, fy2 = fb
-            if (fy1 + fy2) / 2 > FACE_UPPER_FRACTION * ph:
-                continue
             fw, fh = fx2 - fx1, fy2 - fy1
-            # Narrow profiles and faces truncated by an internal person-ROI
-            # boundary may omit visible scalp. Expand conservatively; this is
-            # a geometry heuristic, not a pose classifier.
-            side, top = .25 * fw, .40 * fh
+            # A close-up can fill the lower part of a cropped person box.
+            # Reject small torso detections, not large faces starting near the top.
+            close_face = fy1 <= .35 * ph and fh >= .40 * ph
+            if (fy1 + fy2) / 2 > FACE_UPPER_FRACTION * ph and not close_face:
+                continue
+            # Preserve conservative margins on small, uncertain boxes; taper
+            # smoothly for larger faces instead of changing abruptly at a size cutoff.
+            uncertainty = max(0., min(1., (240 - fh) / 60))
+            side = (.18 + .07 * uncertainty) * fw
+            top, bottom = .40 * fh, (.45 + .10 * uncertainty) * fh
+            if py2 >= .98 * h and fh >= .50 * ph:
+                bottom = max(bottom, .55 * fh)
             if fw / fh <= .67:
-                side = max(side, .85 * fh)
+                side = max(side, (.50 + .35 * uncertainty) * fh)
             if fy1 == 0 and py1 > 0:
-                top = max(top, .90 * fh)
-                side = max(side, .90 * fh)
+                top = max(top, (.65 + .25 * uncertainty) * fh)
+                side = max(side, (.35 + .55 * uncertainty) * fh)
             if (fx1 == 0 and px1 > 0) or (fx2 == pw and px2 < w):
-                side = max(side, .50 * fh)
+                side = max(side, (.35 + .15 * uncertainty) * fh)
+            # A raised chin can make the face box short relative to the neck
+            # when the upper-body crop continues to the bottom of the image.
+            if py2 >= .98 * h and pw >= .8 * ph and fy2 <= .55 * ph and fh >= .30 * ph:
+                bottom = max(bottom, min(.95 * fh, .34 * pw))
             expanded = _clip((px1 + fx1 - side, py1 + fy1 - top,
-                              px1 + fx2 + side, py1 + fy2 + .55 * fh), w, h)
+                              px1 + fx2 + side, py1 + fy2 + bottom), w, h)
             if expanded is not None:
                 accepted.append((expanded, 'face'))
         if accepted:
@@ -101,6 +111,17 @@ def _estimate_with_counts(frame, detector):
             depth = FALLBACK_FRACTION * ph
             if py1 <= .025 * h and py2 >= .95 * h and ph >= .8 * h and pw >= .25 * w and pw / ph >= .6:
                 depth = max(depth, min(ph, 1.5 * pw))
+            elif py2 >= .995 * h and pw / ph >= .75 and px1 > 0 and px2 < w:
+                # Bottom-cropped upper bodies: depth must scale with shoulder
+                # width, not only the visible (possibly truncated) body height.
+                depth = max(depth, min(ph, .95 * pw))
+                if pw / ph >= 1.0:
+                    inset = math.floor(.10 * pw)
+                    px1, px2 = px1 + inset, px2 - inset
+            elif (px1 <= .005 * w or px2 >= .995 * w) and pw / ph < .60 and py2 >= .95 * h:
+                # Tall side crops may expose the neck below the first third.
+                # Limit the extension so a clipped torso is not fully masked.
+                depth = max(depth, min(.45 * ph, .85 * pw))
             elif pw / ph >= .8:
                 depth = max(depth, .45 * ph)
             regions.append(((px1, py1, px2, min(py2, py1 + max(1, math.ceil(depth)))), 'fallback'))
@@ -136,14 +157,19 @@ def blur_regions(frame: np.ndarray, regions: list[Region], intensity: float = 1.
     output = frame.copy()
     for x1, y1, x2, y2 in sorted(boxes, key=lambda b: ((b[2]-b[0])*(b[3]-b[1]), b)):
         roi = output[y1:y2, x1:x2]
-        k = _kernel(x2-x1, y2-y1, float(intensity))
+        rw, rh = x2-x1, y2-y1
+        # Blur at a bounded working scale, so the kernel cap does not make
+        # a large face proportionally less obscured than a small one.
+        scale = min(1., 240 / min(rw, rh))
+        sw, sh = max(1, round(rw*scale)), max(1, round(rh*scale))
+        work = cv2.resize(roi, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1 else np.ascontiguousarray(roi)
+        k = _kernel(sw, sh, 1.8 * float(intensity))
         if k == 0:
-            # A 1x1 ROI has no spatial variation; averaging cannot change it.
             roi[:] = np.rint(roi.mean(axis=(0, 1))).astype(np.uint8)
         else:
-            # Isolate the ROI: do not sample unmasked neighboring frame pixels.
-            roi[:] = cv2.GaussianBlur(np.ascontiguousarray(roi), (k, k), 0,
-                                      borderType=cv2.BORDER_REPLICATE | cv2.BORDER_ISOLATED)
+            blurred = cv2.GaussianBlur(work, (k, k), .14 * min(sw, sh) * float(intensity),
+                                       borderType=cv2.BORDER_REPLICATE | cv2.BORDER_ISOLATED)
+            roi[:] = cv2.resize(blurred, (rw, rh), interpolation=cv2.INTER_LINEAR) if scale < 1 else blurred
     return output
 
 
