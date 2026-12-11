@@ -313,3 +313,37 @@ def test_high_resolution_empty_frame_stays_empty(backend):
     person, _, _, _ = backend
     assert Detector().detect_people(np.zeros((1080,1920,3),np.uint8)) == []
     assert [c.kwargs['imgsz'] for c in person.predict.call_args_list] == [960,640]
+
+
+def test_missed_highres_edge_person_recovered_after_flip(backend):
+    person, _, _, _ = backend
+    empty = SimpleNamespace(boxes=SimpleNamespace(data=torch.empty((0,6))))
+    found = SimpleNamespace(boxes=SimpleNamespace(data=torch.tensor([[0,100,200,950,.85,0]])))
+    person.predict.side_effect = [[empty],[empty],[found]]
+    frame = np.full((1080,1920,3),110,np.uint8)
+    frame[:, :500] = 180
+    boxes = Detector().detect_people(frame)
+    assert boxes[0][:4] == (1720,100,1920,950)
+    np.testing.assert_array_equal(person.predict.call_args.kwargs['source'],frame[:,::-1])
+
+def test_default_edge_recovery_filters_low_confidence_interior_and_short_boxes(backend):
+    person, _, _, _ = backend
+    empty = SimpleNamespace(boxes=SimpleNamespace(data=torch.empty((0,6))))
+    found = SimpleNamespace(boxes=SimpleNamespace(data=torch.tensor([
+        [1740,360,1920,1078,.27,0], [400,200,900,1000,.31,0],
+        [0,10,30,90,.30,0], [0,100,200,950,.24,0]])))
+    person.predict.side_effect = [[empty]]*4 + [[found]]
+    frame = np.full((1080,1920,3),110,np.uint8)
+    frame[:, :500] = 180
+    boxes = Detector().detect_people(frame)
+    assert len(boxes) == 1 and boxes[0][:4] == (1740,360,1920,1078)
+    assert boxes[0][4] == pytest.approx(.27)
+    assert [c.kwargs['conf'] for c in person.predict.call_args_list] == [.35]*4+[.25]
+
+
+def test_custom_person_threshold_not_lowered_on_miss(backend):
+    person, _, _, _ = backend
+    frame = np.full((1080,1920,3),110,np.uint8)
+    frame[:, :500] = 180
+    assert Detector(person_conf=.5).detect_people(frame) == []
+    assert [c.kwargs['conf'] for c in person.predict.call_args_list] == [.5]*4

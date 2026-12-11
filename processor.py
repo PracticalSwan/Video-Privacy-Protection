@@ -97,7 +97,8 @@ def _estimate_with_counts(frame, detector):
             # A raised chin can make the face box short relative to the neck
             # when the upper-body crop continues to the bottom of the image.
             if py2 >= .98 * h and pw >= .8 * ph and fy2 <= .55 * ph and fh >= .30 * ph:
-                bottom = max(bottom, min(.95 * fh, .34 * pw))
+                bottom = max(bottom, min(1.20 * fh, .40 * pw))
+                side = max(side, .33 * fw)
             expanded = _clip((px1 + fx1 - side, py1 + fy1 - top,
                               px1 + fx2 + side, py1 + fy2 + bottom), w, h)
             if expanded is not None:
@@ -109,22 +110,32 @@ def _estimate_with_counts(frame, detector):
             # usual 30% estimate is unsafe in this case. Wider, bent-person
             # boxes likewise need a deeper upper-region estimate.
             depth = FALLBACK_FRACTION * ph
+            upper = py1
             if py1 <= .025 * h and py2 >= .95 * h and ph >= .8 * h and pw >= .25 * w and pw / ph >= .6:
                 depth = max(depth, min(ph, 1.5 * pw))
             elif py2 >= .995 * h and pw / ph >= .75 and px1 > 0 and px2 < w:
                 # Bottom-cropped upper bodies: depth must scale with shoulder
                 # width, not only the visible (possibly truncated) body height.
-                depth = max(depth, min(ph, .95 * pw))
+                depth = max(depth, min(ph, 1.05 * pw))
+                upper = max(0, py1 - math.ceil(.10 * pw))
                 if pw / ph >= 1.0:
                     inset = math.floor(.10 * pw)
                     px1, px2 = px1 + inset, px2 - inset
-            elif (px1 <= .005 * w or px2 >= .995 * w) and pw / ph < .60 and py2 >= .95 * h:
-                # Tall side crops may expose the neck below the first third.
-                # Limit the extension so a clipped torso is not fully masked.
-                depth = max(depth, min(.45 * ph, .85 * pw))
+            elif (px1 <= .005 * w or px2 >= .995 * w) and py2 >= .95 * h:
+                # Side-cropped upper bodies can lack the usual full-body
+                # proportions. Bound depth by both visible width and height.
+                if pw / ph < .60:
+                    depth = max(depth, min(.50 * ph, .90 * pw))
+                elif (.60 <= pw / ph < 1.0 and pw >= .25 * w and ph >= .75 * h
+                      or pw / ph >= 1.0 and pw >= .40 * w and ph <= .75 * h):
+                    # Upright side crops and tightly framed upper bodies need
+                    # more depth; wide bent figures retain the smaller mask.
+                    depth = max(depth, min(.85 * ph, .95 * pw))
+                elif pw / ph >= .8:
+                    depth = max(depth, .45 * ph)
             elif pw / ph >= .8:
                 depth = max(depth, .45 * ph)
-            regions.append(((px1, py1, px2, min(py2, py1 + max(1, math.ceil(depth)))), 'fallback'))
+            regions.append(((px1, upper, px2, min(py2, py1 + max(1, math.ceil(depth)))), 'fallback'))
     return regions, len(people), face_count
 
 

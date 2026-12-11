@@ -86,14 +86,14 @@ class Detector:
         except Exception as exc:
             raise DetectionError(f'Failed to load local detection models: {exc}') from exc
 
-    def _predict_people(self, frame, imgsz=None):
-        return self._person.predict(source=frame, classes=[0], conf=self.person_conf,
+    def _predict_people(self, frame, imgsz=None, confidence=None):
+        return self._person.predict(source=frame, classes=[0], conf=self.person_conf if confidence is None else confidence,
                                     imgsz=imgsz or (960 if max(frame.shape[:2]) > 640 else 640),
                                     device=self.device, verbose=False, save=False,
                                     show=False, stream=False)
 
     def detect_people(self, frame: np.ndarray) -> list[Box]:
-        """Return person boxes in frame coordinates; reject malformed frames."""
+        """Return clipped person boxes; default-policy edge retries may use .25."""
         w, h = _image_size(frame)
         if not w or not h:
             raise ValueError('Cannot detect people in an empty frame')
@@ -105,12 +105,36 @@ class Detector:
             brighter = _brighten_if_dim(frame)
             if brighter is not None:
                 boxes = self._detect_people_once(brighter)
+        # Mirrored inference can recover partial people at the frame edge.
+        # Uniform frames contain no usable evidence; avoid extra work there.
+        if not boxes and max(w, h) > 640 and frame[::16, ::16].std(axis=(0, 1)).max() > 8:
+            flipped = cv2.flip(frame, 1)
+            for size in (960, 640):
+                boxes = [(w-x2, y1, w-x1, y2, score)
+                         for x1, y1, x2, y2, score in self._detect_people_once(flipped, imgsz=size)]
+                if boxes:
+                    break
+            # Only the default threshold permits this conservative recovery
+            # of a truncated person. Respect explicit stricter thresholds.
+            if not boxes and self.person_conf == .35:
+                for size in (960, 640):
+                    candidates = self._detect_people_once(frame, imgsz=size, confidence=.25)
+                    boxes = [b for b in candidates if
+                             (b[0] <= .01*w or b[2] >= .99*w)
+                             and b[3]-b[1] >= .25*h]
+                    if boxes:
+                        break
         return boxes
 
-    def _detect_people_once(self, frame, imgsz=None):
+    def _detect_people_once(self, frame, imgsz=None, confidence=None):
         h, w = frame.shape[:2]
+        options = {}
+        if imgsz is not None:
+            options['imgsz'] = imgsz
+        if confidence is not None:
+            options['confidence'] = confidence
         try:
-            results = self._predict_people(frame) if imgsz is None else self._predict_people(frame, imgsz)
+            results = self._predict_people(frame, **options)
         except Exception as exc:
             if not (self._auto and self.device == 'cuda'):
                 raise DetectionError(f'YOLO inference failed on {self.device}: {exc}') from exc
@@ -118,7 +142,7 @@ class Detector:
             try:
                 self._person.to('cpu')  # Ultralytics resets its predictor on device transfer.
                 self.device = 'cpu'
-                results = self._predict_people(frame) if imgsz is None else self._predict_people(frame, imgsz)
+                results = self._predict_people(frame, **options)
             except Exception as cpu_exc:
                 raise DetectionError(f'YOLO CUDA and CPU fallback failed: {cpu_exc}') from cpu_exc
         try:
@@ -130,7 +154,7 @@ class Detector:
             boxes = []
             for x1, y1, x2, y2, score, cls in rows:
                 if cls == 0:
-                    box = _clip_box(x1, y1, x2, y2, score, w, h, self.person_conf)
+                    box = _clip_box(x1, y1, x2, y2, score, w, h, self.person_conf if confidence is None else confidence)
                     if box is not None:
                         boxes.append(box)
             return boxes

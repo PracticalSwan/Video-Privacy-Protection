@@ -33,7 +33,7 @@ def test_clip_expansion_at_frame_edges(frame):
 
 def test_multiple_people_fallback_and_rejected_lower_face(frame):
     d = stub([(0, 0, 40, 80, .9), (60, 10, 120, 100, .9)], [[(4, 60, 14, 75, .9)], []])
-    assert estimate_regions(frame, d) == [((0, 0, 40, 24), 'fallback'), ((60, 10, 120, 37), 'fallback')]
+    assert estimate_regions(frame, d) == [((0, 0, 40, 24), 'fallback'), ((60, 10, 120, 67), 'fallback')]
 
 
 def test_multiple_upper_faces_not_discarded(frame):
@@ -269,3 +269,31 @@ def test_near_side_boundary_uses_crop_fallback(box):
     (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
     assert method == 'fallback' and y2 >= 530
     assert (x1,x2) == (box[0],box[2])
+
+
+def test_wide_side_crop_fallback_covers_lower_face():
+    frame = np.zeros((1080,1920,3),np.uint8)
+    d = stub([(1282,118,1919,1070,.89)],[[]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'fallback' and y2 >= 680 and y2 < 850
+    assert x2 >= 1919
+
+
+def test_rear_head_fallback_expands_above_clipped_person_box():
+    frame = np.zeros((1080,1920,3),np.uint8)
+    d = stub([(603,588,1007,1080,.89)],[[]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'fallback' and y1 <= 550 and y2 >= 1000
+
+
+def test_raised_chin_neck_and_side_coverage():
+    frame = np.zeros((1080,1920,3),np.uint8)
+    d = stub([(571,575,1216,1080,.87)],[[(229,57,412,265,.79)]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'face' and x1 <= 770 and x2 >= 1040 and y2 == 1080
+
+
+def test_wide_bent_figure_does_not_get_deep_side_crop_mask():
+    frame = np.zeros((360,640,3),np.uint8)
+    d = stub([(317,38,640,355,.75)],[[]])
+    assert estimate_regions(frame,d) == [((317,38,640,181),'fallback')]
