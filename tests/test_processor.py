@@ -33,7 +33,7 @@ def test_clip_expansion_at_frame_edges(frame):
 
 def test_multiple_people_fallback_and_rejected_lower_face(frame):
     d = stub([(0, 0, 40, 80, .9), (60, 10, 120, 100, .9)], [[(4, 60, 14, 75, .9)], []])
-    assert estimate_regions(frame, d) == [((0, 0, 40, 24), 'fallback'), ((60, 10, 120, 67), 'fallback')]
+    assert estimate_regions(frame, d) == [((0, 0, 40, 24), 'fallback'), ((60, 10, 120, 78), 'fallback')]
 
 
 def test_multiple_upper_faces_not_discarded(frame):
@@ -297,3 +297,19 @@ def test_wide_bent_figure_does_not_get_deep_side_crop_mask():
     frame = np.zeros((360,640,3),np.uint8)
     d = stub([(317,38,640,355,.75)],[[]])
     assert estimate_regions(frame,d) == [((317,38,640,181),'fallback')]
+
+
+@pytest.mark.parametrize('person,minimum_bottom', [
+    ((1740,350,1920,1078,.34), 720),
+    ((0,350,180,1078,.34), 720),
+    ((1535,96,1919,1058,.54), 595),
+    ((1418,89,1919,1071,.90), 750),
+    ((1282,118,1919,1070,.89), 830),
+])
+def test_partial_side_crop_neck_depth_uses_visible_height(person,minimum_bottom):
+    frame = np.zeros((1080,1920,3),np.uint8)
+    d = stub([person],[[]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'fallback'
+    assert (x1,x2) == (person[0],person[2])
+    assert minimum_bottom <= y2 <= person[3]

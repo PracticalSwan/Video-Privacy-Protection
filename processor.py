@@ -124,13 +124,19 @@ def _estimate_with_counts(frame, detector):
             elif (px1 <= .005 * w or px2 >= .995 * w) and py2 >= .95 * h:
                 # Side-cropped upper bodies can lack the usual full-body
                 # proportions. Bound depth by both visible width and height.
-                if pw / ph < .60:
+                if pw / ph < .35 and ph >= .50 * h and py1 >= .20 * h:
+                    # A narrow visible sliver is not a reliable measure of
+                    # head width. Use the visible body height instead.
+                    depth = max(depth, .52 * ph)
+                elif pw / ph < .60:
                     depth = max(depth, min(.50 * ph, .90 * pw))
+                    if ph >= .85 * h and pw >= .20 * w and py1 < .20 * h:
+                        depth = max(depth, .68 * ph)
                 elif (.60 <= pw / ph < 1.0 and pw >= .25 * w and ph >= .75 * h
                       or pw / ph >= 1.0 and pw >= .40 * w and ph <= .75 * h):
                     # Upright side crops and tightly framed upper bodies need
                     # more depth; wide bent figures retain the smaller mask.
-                    depth = max(depth, min(.85 * ph, .95 * pw))
+                    depth = max(depth, min(.85 * ph, max(.75 * ph, .95 * pw)))
                 elif pw / ph >= .8:
                     depth = max(depth, .45 * ph)
             elif pw / ph >= .8:
