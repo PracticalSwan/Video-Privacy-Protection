@@ -21,7 +21,7 @@ Download and verify the two pretrained weights using [models/README.md](models/R
 .\.venv\Scripts\python.exe app.py
 ```
 
-Open http://127.0.0.1:7860. Upload a video, select blur intensity, process, preview and download. Use `--device cpu` to force CPU. Audio is removed by default; preserving audio can reveal identity.
+Open http://127.0.0.1:7860. Upload a video, select blur intensity, process, preview and download. Download the processed MP4 before closing the app; its working folder is temporary. Use `--device cpu` to force CPU. Audio is removed by default; preserving audio can reveal identity.
 
 Supported input containers: MP4, AVI, MOV, MKV with supported codecs, constant frame rate, even dimensions and no rotation metadata. Unsupported timing/geometry is rejected rather than silently converted. Output: H.264 MP4 at the original supported resolution and frame rate. All processing is local; review the entire export before sharing. Missed people, incomplete masks, voice and other identity cues may remain. Gaussian blur is not guaranteed anonymization.
 
