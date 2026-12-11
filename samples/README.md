@@ -74,6 +74,6 @@ Raw video is stored only under ignored samples/raw/. Annotations fixed before in
 
 ## Course submission media
 
-The course submission is separate from the source repository. Its results report identifies the actual processed sample and screenshots included in the ZIP.
+The course submission is separate from the source repository. It includes two processed videos: samples/single_person_processed.mp4 and samples/multiple_people_nasa_processed.mp4. The results report describes both. The NASA sample is generated from the complete b04_crew1.webm source using the application; the normalized short clips above are separate evaluation fixtures.
 
-NASA evaluation footage and comparison/UI screenshots: NASA Kennedy Space Center, 15 November 2020, [source and rights](https://commons.wikimedia.org/wiki/File:NASA%27s_SpaceX_Crew-1-_Astronauts_Suit_Up_for_Launch_8B404g4vgEE.webm). Excerpt selection, scaling, frame-rate normalization, audio removal and blurring are modifications. Original comparison panels are not anonymized; no endorsement is implied. Review processed media before sharing.
+NASA evaluation footage and comparison/UI screenshots: NASA Kennedy Space Center, 15 November 2020, [source and rights](https://commons.wikimedia.org/wiki/File:NASA%27s_SpaceX_Crew-1-_Astronauts_Suit_Up_for_Launch_8B404g4vgEE.webm). The full NASA processed video is blurred and muted without trimming or resizing. The separate evaluation fixtures use excerpts, scaling and frame-rate normalization. Original comparison panels are not anonymized; no endorsement is implied. Review processed media before sharing.

@@ -51,6 +51,11 @@ async function run() {
   console.log('Missing input rejected');
   await choose(source);await process();assert.match(await status.inputValue(),/^Complete/);
   assert.match(await stats.inputValue(),/Frames processed: 24/);assert.match(await stats.inputValue(),new RegExp('Device: '+device));
+  // A real multi-person clip must exercise face detection and upper-person fallback.
+  const counts=await stats.inputValue();
+  assert.ok(Number(counts.match(/Person detections: (\d+)/)[1])>24,'No multiple-person detection evidence');
+  assert.ok(Number(counts.match(/Face regions: (\d+)/)[1])>0,'No face-derived regions');
+  assert.ok(Number(counts.match(/Fallback regions: (\d+)/)[1])>0,'No fallback regions');
   const before=await checkVideo('original'),after=await checkVideo('processed');
   assert.deepEqual(before,{width:640,height:360,duration:2});assert.deepEqual(after,before);
   const [file]=await Promise.all([page.waitForEvent('download',{timeout:30000}),download.click()]);
@@ -65,12 +70,21 @@ async function run() {
   if(device==='CUDA') await page.screenshot({path:path.join(root,'screenshots','b06_error.png'),fullPage:true});
   console.log('Corrupt input rejected, download cleared');
   if(device==='CUDA') {
-    const avi=path.join(tmp,'comparison clip.avi');
-    execFileSync('ffmpeg',['-v','error','-n','-i',source,'-c:v','mpeg4','-an',avi]);
-    await choose(avi);await process();assert.match(await status.inputValue(),/^Complete/);assert.equal((await checkVideo('original')).width,640);assert.equal((await checkVideo('processed')).width,640);
-    assert.match(await stats.inputValue(),/Frames processed: 24/);
-    const [file2]=await Promise.all([page.waitForEvent('download',{timeout:30000}),download.click()]);await file2.saveAs(path.join(tmp,'repeat.mp4'));assert.equal(probe(path.join(tmp,'repeat.mp4'))[0].nb_read_frames,'24');
-    console.log('Repeat AVI upload, converted original preview and download verified');
+    for (const [extension,codec] of [['avi','mpeg4'],['mov','copy'],['mkv','copy']]) {
+      const input=path.join(tmp,'comparison clip.'+extension);
+      execFileSync('ffmpeg',['-v','error','-n','-i',source,'-map','0:v:0','-c:v',codec,'-an',input]);
+      await choose(input);await process();assert.match(await status.inputValue(),/^Complete/);
+      assert.deepEqual(await checkVideo('original'),{width:640,height:360,duration:2});
+      assert.deepEqual(await checkVideo('processed'),{width:640,height:360,duration:2});
+      assert.match(await stats.inputValue(),/Frames processed: 24/);
+      const [file2]=await Promise.all([page.waitForEvent('download',{timeout:30000}),download.click()]);
+      const output=path.join(tmp,extension+'-download.mp4');await file2.saveAs(output);
+      const [video]=probe(output);
+      assert.equal(video.codec_name,'h264');assert.equal(video.nb_read_frames,'24');assert.equal(video.avg_frame_rate,'12/1');
+      assert.equal(video.width,640);assert.equal(video.height,360);
+      assert.equal(probe(output).length,1);
+      console.log(extension.toUpperCase()+' upload, original/processed playback and full download verified');
+    }
     const odd=path.join(tmp,'odd vfr.mp4');
     execFileSync('ffmpeg',['-v','error','-n','-f','lavfi','-i','testsrc=size=161x121:rate=10','-frames:v','6','-vf',"setpts='if(lt(N,3),N,N+2)/10/TB'",'-fps_mode','vfr','-c:v','libx264','-pix_fmt','yuv444p',odd]);
     await choose(odd);await process();assert.match(await status.inputValue(),/^Complete/);

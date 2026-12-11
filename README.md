@@ -31,7 +31,7 @@ Upload ordinary local videos directly: MP4, AVI, MOV, MKV, WebM, WMV, MPEG, FLV,
 .\.venv\Scripts\python.exe -m pytest -q -rs
 ```
 
-Acquire the model files before running tests. Optional licensed test fixtures and reproduction commands: [samples/README.md](samples/README.md). Fixture-dependent tests skip if the local files are unavailable. Browser regression is opt-in and requires Node.js, Playwright and Chrome. Raw videos, weights and generated artifacts are not included in the source repository. The course submission includes a processed sample and results report.
+Acquire the model files before running tests. Optional licensed test fixtures and reproduction commands: [samples/README.md](samples/README.md). Fixture-dependent tests skip if the local files are unavailable. Browser regression is opt-in and requires Node.js, Playwright and Chrome. Raw videos, weights and generated artifacts are not included in the source repository. The course submission includes separate processed one-person and NASA multi-person videos, results report and screenshots.
 
 ## License
 
