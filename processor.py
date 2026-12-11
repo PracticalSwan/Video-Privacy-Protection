@@ -8,6 +8,7 @@ import time
 import threading
 import warnings
 from contextlib import contextmanager
+from collections import deque
 from fractions import Fraction
 from numbers import Real
 from pathlib import Path
@@ -145,6 +146,60 @@ def _estimate_with_counts(frame, detector):
                 depth = max(depth, .45 * ph)
             regions.append(((px1, upper, px2, min(py2, py1 + max(1, math.ceil(depth)))), 'fallback'))
     return regions, len(people), face_count
+
+
+def _privacy_frames(frames, detector):
+    """Yield sequential frames with a bounded, non-tracking edge-mask filter.
+
+    Direct detections are never changed. For a wholly missed frame, reuse
+    a narrow side-edge mask from at most three frames / 150 ms away, only
+    when the scene and the corresponding patch are visually similar.
+    Recovered masks cannot themselves serve as evidence for later frames.
+    """
+    radius = 3
+    history, pending = deque(maxlen=radius), deque()
+
+    def difference(a, b, size):
+        a = cv2.resize(a, size, interpolation=cv2.INTER_AREA)
+        b = cv2.resize(b, size, interpolation=cv2.INTER_AREA)
+        return sum(cv2.mean(cv2.absdiff(a, b))[:3]) / 3
+
+    def emit():
+        item = pending.popleft()
+        stamp, frame, regions, people, faces = item
+        recovered = []
+        if not regions:
+            w, h = _frame_size(frame)
+            neighbors = sorted([*reversed(history), *pending],
+                               key=lambda other: abs(other[0] - stamp))
+            for other_stamp, other_frame, other_regions, _, _ in neighbors:
+                if abs(other_stamp - stamp) > Fraction(3, 20):
+                    break
+                if not other_regions or other_frame.shape != frame.shape:
+                    continue
+                edge = [b for b, _ in other_regions
+                        if (b[0] <= .01*w or b[2] >= .99*w)
+                        and b[2]-b[0] <= .25*w and b[3]-b[1] >= .10*h]
+                if not edge or difference(frame, other_frame, (96, 54)) > 12:
+                    continue
+                for x, y, X, Y in edge:
+                    patch = frame[y:Y, x:X]
+                    if patch[::4, ::4].std(axis=(0, 1)).max() < 3:
+                        continue
+                    if difference(patch, other_frame[y:Y, x:X], (32, 32)) <= 20:
+                        recovered.append(((x,y,X,Y), 'fallback'))
+                if recovered:
+                    break
+        history.append(item)
+        return stamp, frame, regions or recovered, people, faces
+
+    for stamp, frame in frames:
+        regions, people, faces = _estimate_with_counts(frame, detector)
+        pending.append((stamp, frame, regions, people, faces))
+        if len(pending) > radius:
+            yield emit()
+    while pending:
+        yield emit()
 
 
 def _kernel(w: int, h: int, intensity: float) -> int:
@@ -457,13 +512,17 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
                 encoder = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors)
                 try:
                     with _process_deadline(encoder, ENCODE_TIMEOUT, 'FFmpeg encoding'):
-                        while True:
-                            ok, frame = cap.read()
-                            if not ok:
-                                break
-                            if _frame_size(frame) != (w, h) or stats['frames_processed'] >= total:
-                                raise VideoProcessingError('Decoded geometry or frame count differs from preflight')
-                            regions, people, faces = _estimate_with_counts(frame, detector)
+                        def decoded_frames():
+                            i = 0
+                            while True:
+                                ok, frame = cap.read()
+                                if not ok:
+                                    break
+                                if _frame_size(frame) != (w, h) or i >= total:
+                                    raise VideoProcessingError('Decoded geometry or frame count differs from preflight')
+                                yield Fraction(i, 1) / fps, frame
+                                i += 1
+                        for _, frame, regions, people, faces in _privacy_frames(decoded_frames(), detector):
                             processed = blur_regions(frame, regions, intensity)
                             encoder.stdin.write(processed.tobytes())
                             stats['frames_processed'] += 1
@@ -656,15 +715,16 @@ def _process_compatible(source,destination,detector,intensity,preserve_audio,pro
                             key=int(packet.pts*packet.time_base*scale)
                             packet.duration=int(Fraction(duration_by_pts[key],scale)/packet.time_base)
                             container.mux(packet)
-                    for i,pts in enumerate(frame_ticks):
-                        data=decoder.stdout.read(w*h*3)
-                        if len(data)!=w*h*3:raise VideoProcessingError('Incomplete decoded frame stream')
-                        frame=np.frombuffer(data,np.uint8).reshape(h,w,3)
-                        upright=np.ascontiguousarray(np.rot90(frame,turn))
-                        regions,people,faces=_estimate_with_counts(upright,detector)
+                    def decoded_frames():
+                        for pts in frame_ticks:
+                            data=decoder.stdout.read(w*h*3)
+                            if len(data)!=w*h*3:raise VideoProcessingError('Incomplete decoded frame stream')
+                            frame=np.frombuffer(data,np.uint8).reshape(h,w,3)
+                            yield pts*base, np.ascontiguousarray(np.rot90(frame,turn))
+                    for i,(stamp,upright,regions,people,faces) in enumerate(_privacy_frames(decoded_frames(),detector)):
                         processed=blur_regions(upright,regions,intensity)
                         encoded=av.VideoFrame.from_ndarray(np.ascontiguousarray(np.rot90(processed,-turn)),format='bgr24')
-                        encoded.pts=pts;encoded.time_base=base
+                        encoded.pts=int(stamp*scale);encoded.time_base=base
                         mux(stream.encode(encoded))
                         stats['frames_processed']+=1;stats['person_detections']+=people;stats['face_detections']+=faces
                         stats['face_regions']+=sum(m=='face' for _,m in regions);stats['fallback_regions']+=sum(m=='fallback' for _,m in regions)

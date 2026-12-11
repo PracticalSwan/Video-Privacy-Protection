@@ -364,3 +364,28 @@ def test_burst_vfr_timestamps_preserved(tmp_path):
     assert stats['frames_processed']==8 and d.detect_people.call_count==8
     assert timestamps(dest)==pytest.approx(timestamps(src),abs=1e-6)
     assert min(np.diff(timestamps(src)))==pytest.approx(.01)
+
+
+@pytest.mark.parametrize('extension', ['mp4', 'mkv'])
+def test_short_edge_detection_gap_recovery_preserves_sequence(tmp_path, monkeypatch, extension):
+    import processor
+    source = tmp_path / ('edge.' + extension)
+    timing = ['-vf', r"setpts=if(lt(N\,8)\,N\,N+3)/30/TB", '-fps_mode', 'vfr'] if extension == 'mkv' else []
+    ffmpeg('-f','lavfi','-i','testsrc2=size=320x240:rate=30',
+           '-frames:v','10',*timing,'-c:v','libx264','-pix_fmt','yuv420p',source)
+    dest = tmp_path/'recovered.mp4'
+    d=Mock()
+    d.detect_people.side_effect=[[(0,30,50,220,.9)] if i==4 else [] for i in range(10)]
+    d.detect_faces.return_value=[]
+    actual=[]; original=processor.blur_regions
+    def capture(frame, regions, intensity):
+        actual.append(list(regions))
+        return original(frame,regions,intensity)
+    monkeypatch.setattr(processor,'blur_regions',capture)
+    progress=[]
+    stats=process_video(source,dest,d,progress=lambda i,n:progress.append((i,n)))
+    assert [i for i,r in enumerate(actual) if r] == list(range(1,8))
+    assert stats['frames_processed']==10 and stats['person_detections']==1
+    assert stats['fallback_regions']==7 and d.detect_people.call_count==10
+    assert progress==[(i,10) for i in range(1,11)]
+    assert timestamps(dest)==pytest.approx(timestamps(source),abs=1e-5)

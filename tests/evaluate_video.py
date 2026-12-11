@@ -4,6 +4,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from fractions import Fraction
 
 import cv2
 import numpy as np
@@ -11,7 +12,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from detector import Detector
-from processor import estimate_regions, blur_regions, process_video, _probe_video
+from processor import estimate_regions, blur_regions, process_video, _probe_video, _privacy_frames
 
 MISS_THRESHOLD = .90
 
@@ -54,6 +55,8 @@ class RecordFaces:
         self.faces=[]
         self.index=0
     def detect_people(self, frame):
+        self.faces=[]
+        self.index=0
         self.people=self.detector.detect_people(frame)
         return self.people
     def detect_faces(self, roi):
@@ -131,17 +134,24 @@ def main():
         chosen={int(k):v for k,v in clip['frames'].items()}
         if not chosen or min(chosen)<0 or max(chosen)>=info['frames']:raise ValueError('Invalid sampled frame indices')
         c=cv2.VideoCapture(str(source));rows=[];records=[];i=0
-        try:
+        record=RecordFaces(detector);face_samples={}
+        def decoded_frames():
+            index=0
             while True:
                 ok,frame=c.read()
                 if not ok:break
+                yield Fraction(index,1)/info['fps'],frame
+                if index in chosen:
+                    face_samples[index]=list(record.faces)
+                index+=1
+        try:
+            for _,frame,regions,people,_ in _privacy_frames(decoded_frames(),record):
                 if i in chosen:
-                    record=RecordFaces(detector);regions=estimate_regions(frame,record)
                     boxes=[b for b,_ in regions];targets=chosen[i]
                     out=blur_regions(frame,regions,1.)
                     mask=mask_for(frame.shape,boxes)
                     assert np.array_equal(frame[~mask],out[~mask])
-                    result=dict(frame=i,people=len(record.people),face_regions=sum(m=='face' for _,m in regions),fallback_regions=sum(m=='fallback' for _,m in regions),expanded=measure(frame.shape,targets,boxes),face_only=measure(frame.shape,targets,record.faces))
+                    result=dict(frame=i,people=people,face_regions=sum(m=='face' for _,m in regions),fallback_regions=sum(m=='fallback' for _,m in regions),expanded=measure(frame.shape,targets,boxes),face_only=measure(frame.shape,targets,face_samples.pop(i)))
                     records.append(result)
                     if args.comparisons:
                         diag=frame.copy()

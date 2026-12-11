@@ -337,3 +337,35 @@ def test_narrow_blur_obscures_detail_along_long_axis(transpose):
     x,y,X,Y = region
     mask[y:Y,x:X] = True
     np.testing.assert_array_equal(out[~mask], frame[~mask])
+
+
+def test_edge_mask_filter_rejects_scene_changes_and_large_time_gaps():
+    from fractions import Fraction
+    from processor import _privacy_frames
+    a = np.random.default_rng(21).integers(0, 100, (120,160,3), dtype=np.uint8)
+    b = 255-a
+    d = stub([], [[]])
+    d.detect_people.side_effect = [[(0,10,30,110,.9)], [], [], []]
+    frames = [(Fraction(0),a), (Fraction(1,30),b), (Fraction(1,15),np.zeros_like(a)),
+              (Fraction(1),a)]
+    result = list(_privacy_frames(frames,d))
+    assert [r[2] for r in result] == [[((0,10,30,40),'fallback')],[],[],[]]
+    assert [r[0] for r in result] == [t for t,_ in frames]
+
+
+def test_edge_mask_filter_never_replaces_direct_regions_or_recovers_interior():
+    from fractions import Fraction
+    from processor import _privacy_frames
+    a = np.random.default_rng(22).integers(0, 255, (120,160,3), dtype=np.uint8)
+    d = stub([], [[],[],[]])
+    d.detect_people.side_effect = [[(50,10,80,110,.9)], [], [(0,10,30,110,.9)],
+                                   [(60,10,100,110,.9)], []]
+    result = list(_privacy_frames(((Fraction(i,30),a) for i in range(5)),d))
+    assert [r[2] for r in result] == [
+        [((50,10,80,40),'fallback')], [((0,10,30,40),'fallback')],
+        [((0,10,30,40),'fallback')], [((60,10,100,40),'fallback')],
+        [((0,10,30,40),'fallback')]]
+    d = stub([], [[]])
+    d.detect_people.side_effect = [[(50,10,80,110,.9)], [], []]
+    assert [r[2] for r in _privacy_frames(((Fraction(i,30),a) for i in range(3)),d)] == [
+        [((50,10,80,40),'fallback')], [], []]
