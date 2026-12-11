@@ -1,0 +1,36 @@
+# Local environment and generated artifacts
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.codegraph/
+.env
+.env.*
+outputs/
+*.tmp
+models/*.pt
+models/*.onnx
+samples/raw/
+*.zip
+
+# Local course records, private media and generated evidence (never publish)
+/docs/
+/AGENTS.md
+/LESSONS.md
+/screenshots/
+/private/
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+*.jpg
+*.jpeg
+*.png
+*.pt
+*.onnx
+*.pdf
+*.zip
+*.log
+*.pem
+*.key

@@ -1,0 +1,95 @@
+// Opt-in actual browser regression: run app.py first; use existing Playwright.
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const root = path.resolve(__dirname, '..');
+const url = process.env.B06_URL || 'http://127.0.0.1:7860';
+const device = process.env.B06_DEVICE || 'CUDA';
+const source = path.join(root,'samples','raw','b04_crew1_cfr.mp4');
+function probe(p) {
+  return JSON.parse(execFileSync('ffprobe',['-v','error','-count_frames','-show_streams','-of','json',p],{encoding:'utf8'})).streams;
+}
+async function run() {
+ const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'b06-browser-'));
+ const browser = await chromium.launch({channel:'chrome',headless:true});
+ try {
+  const page = await browser.newPage({viewport:{width:1440,height:1000},acceptDownloads:true});
+  const errors = [], external = [];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',r=>{if(/^https?:/.test(r.url()) && !r.url().startsWith(url+'/')) external.push(r.url());});
+  const status = page.locator('#status textarea');
+  const stats = page.locator('#stats textarea');
+  const upload = page.locator('#upload input[type=file]');
+  const button = page.locator('#process');
+  const download = page.locator('#download a');
+  async function waitStatus(pattern) {await page.waitForFunction(p=>new RegExp(p).test(document.querySelector('#status textarea')?.value||''),pattern,{timeout:180000});}
+  async function choose(file) {
+    if (!(await upload.count())) {
+      await page.locator('#upload button').first().click();
+      await upload.waitFor({state:'attached'});
+      await waitStatus('Ready to process');
+    }
+    await upload.setInputFiles(file);
+    await page.waitForFunction(()=>!document.querySelector('#upload input[type=file]'),null,{timeout:30000});
+    await waitStatus('Ready to process');
+    await button.waitFor({state:'visible'});
+  }
+  async function process() {await button.click(); await waitStatus('Complete\.|Processing failed'); console.log('STATUS',await status.inputValue());}
+  async function checkVideo(id) {
+    const v=page.locator('#'+id+' video'); await v.waitFor({timeout:30000});
+    await v.evaluate(e=>{e.muted=true;return e.play()});
+    await page.waitForFunction(id=>{const e=document.querySelector('#'+id+' video');return e&&e.readyState>=2&&e.currentTime>0.15&&!e.error},id,{timeout:30000});
+    await v.evaluate(e=>{e.pause();e.currentTime=0.5});
+    return await v.evaluate(e=>({width:e.videoWidth,height:e.videoHeight,duration:e.duration}));
+  }
+  await page.goto(url); await button.waitFor({timeout:30000});
+  assert.equal(await download.count(),0);
+  await button.click(); await waitStatus('Processing failed: Upload a video');
+  console.log('Missing input rejected');
+  await choose(source);await process();assert.match(await status.inputValue(),/^Complete/);
+  assert.match(await stats.inputValue(),/Frames processed: 24/);assert.match(await stats.inputValue(),new RegExp('Device: '+device));
+  const before=await checkVideo('original'),after=await checkVideo('processed');
+  assert.deepEqual(before,{width:640,height:360,duration:2});assert.deepEqual(after,before);
+  const [file]=await Promise.all([page.waitForEvent('download',{timeout:30000}),download.click()]);
+  const saved=path.join(tmp,'download.mp4');await file.saveAs(saved);
+  const streams=probe(saved);assert.equal(streams.length,1);assert.equal(streams[0].codec_name,'h264');assert.equal(streams[0].nb_read_frames,'24');assert.equal(streams[0].avg_frame_rate,'12/1');
+  assert.equal(streams[0].width,640);assert.equal(streams[0].height,360);
+  console.log('Verified browser playback and downloaded MP4',after,streams[0].nb_read_frames);console.log('STATS',await stats.inputValue());
+  if(device==='CUDA') await page.screenshot({path:path.join(root,'screenshots','b06_success.png'),fullPage:true});
+  // Replace the successful result with a corrupt upload; no stale download.
+  await choose({name:'corrupt.mp4',mimeType:'video/mp4',buffer:Buffer.from('invalid media')});
+  assert.equal(await download.count(),0);await process();assert.match(await status.inputValue(),/^Processing failed/);assert.equal(await download.count(),0);
+  if(device==='CUDA') await page.screenshot({path:path.join(root,'screenshots','b06_error.png'),fullPage:true});
+  console.log('Corrupt input rejected, download cleared');
+  if(device==='CUDA') {
+    const avi=path.join(tmp,'comparison clip.avi');
+    execFileSync('ffmpeg',['-v','error','-n','-i',source,'-c:v','mpeg4','-an',avi]);
+    await choose(avi);await process();assert.match(await status.inputValue(),/^Complete/);assert.equal((await checkVideo('original')).width,640);assert.equal((await checkVideo('processed')).width,640);
+    assert.match(await stats.inputValue(),/Frames processed: 24/);
+    const [file2]=await Promise.all([page.waitForEvent('download',{timeout:30000}),download.click()]);await file2.saveAs(path.join(tmp,'repeat.mp4'));assert.equal(probe(path.join(tmp,'repeat.mp4'))[0].nb_read_frames,'24');
+    console.log('Repeat AVI upload, converted original preview and download verified');
+    await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(root,'screenshots','b06_mobile.png'),fullPage:true});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile horizontal overflow');
+  }
+  if(device==='CPU') {
+    const withAudio=path.join(tmp,'audio input.mp4');
+    execFileSync('ffmpeg',['-v','error','-n','-i',source,'-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=2','-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','aac',withAudio]);
+    await choose(withAudio);
+    await page.locator('#audio input').check();
+    await waitStatus('Ready to process');
+    await process();assert.match(await status.inputValue(),/^Complete/);assert.match(await stats.inputValue(),/Audio: preserved/);
+    const [audioDownload]=await Promise.all([page.waitForEvent('download',{timeout:30000}),download.click()]);
+    const audioPath=path.join(tmp,'audio-output.mp4');await audioDownload.saveAs(audioPath);
+    const audioStreams=probe(audioPath);assert.equal(audioStreams.length,2);assert.equal(audioStreams[0].nb_read_frames,'24');assert.equal(audioStreams[1].codec_name,'aac');
+    console.log('CPU audio UI: AAC verified',audioStreams[1].sample_rate,audioStreams[1].duration);
+    await page.locator('#intensity input[type=number]').fill('2');await page.locator('#intensity input[type=number]').press('Tab');
+    await waitStatus('Ready to process');assert.equal(await download.count(),0);
+    console.log('Changed blur strength clears prior output');
+  }
+  console.log('Page errors:',JSON.stringify(errors));console.log('External requests:',JSON.stringify([...new Set(external)]));assert.equal(errors.length,0);
+ } finally {await browser.close();fs.rmSync(tmp,{recursive:true,force:true});}
+}
+run().catch(e=>{console.error(e);process.exitCode=1});
