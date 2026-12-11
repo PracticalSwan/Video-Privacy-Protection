@@ -90,18 +90,28 @@ def test_corrupt_input(tmp_path):
     assert not (tmp_path/'out.mp4').exists()
 
 
-def test_odd_dimensions_rejected(tmp_path):
+def timestamps(path):
+    r=subprocess.run(['ffprobe','-v','error','-select_streams','v:0','-show_frames','-show_entries','frame=best_effort_timestamp_time','-of','json',str(path)],check=True,capture_output=True)
+    return [float(x['best_effort_timestamp_time']) if 'best_effort_timestamp_time' in x else None for x in json.loads(r.stdout)['frames']]
+
+
+def test_odd_dimensions_preserved(tmp_path):
     src=tmp_path/'odd.mkv'
     ffmpeg('-f','lavfi','-i','testsrc=size=161x121:rate=5','-frames:v','3','-c:v','libx264','-pix_fmt','yuv444p',src)
-    with pytest.raises(VideoProcessingError,match='even'):
-        process_video(src,tmp_path/'out.mp4',Mock(),1.0)
+    d=Mock();d.detect_people.return_value=[];dest=tmp_path/'out.mp4'
+    stats=process_video(src,dest,d,1.0)
+    video,=probe(dest)
+    assert (video['width'],video['height'],video['nb_read_frames'])==(161,121,'3')
+    assert stats['frames_processed']==3 and d.detect_people.call_count==3
 
 
-def test_vfr_rejected(tmp_path):
+def test_vfr_timestamps_preserved(tmp_path):
     src=tmp_path/'vfr.mp4'
     ffmpeg('-f','lavfi','-i','testsrc2=size=160x120:rate=10','-frames:v','6','-vf',r"setpts=if(lt(N\,3)\,N\,N+2)/10/TB",'-fps_mode','vfr','-c:v','libx264',src)
-    with pytest.raises(VideoProcessingError,match='CFR|timing'):
-        process_video(src,tmp_path/'out.mp4',Mock(),1.0)
+    d=Mock();d.detect_people.return_value=[];dest=tmp_path/'out.mp4'
+    stats=process_video(src,dest,d,1.0)
+    assert stats['frames_processed']==6 and d.detect_people.call_count==6
+    assert timestamps(dest)==pytest.approx(timestamps(src),abs=1e-5)
 
 
 def test_encoder_nonzero_exit(source,tmp_path,monkeypatch):
@@ -177,12 +187,14 @@ def test_empty_and_truncated(source,tmp_path):
         assert not dest.exists() and not list(tmp_path.glob('.privacy-*'))
 
 
-def test_rotation_rejected(source,tmp_path):
+def test_rotation_preserved(source,tmp_path):
     src=tmp_path/'rotated.mov';ffmpeg('-display_rotation','90','-i',source,'-map','0:v:0','-c:v','copy',src)
-    d=Mock();d.detect_people.return_value=[]
-    with pytest.raises(VideoProcessingError,match='[Rr]otat|[Dd]isplay'):
-        process_video(src,tmp_path/'rotated_out.mp4',d,1.0)
-    assert not (tmp_path/'rotated_out.mp4').exists()
+    d=Mock();d.detect_people.return_value=[];dest=tmp_path/'rotated_out.mp4'
+    stats=process_video(src,dest,d,1.0)
+    video,=probe(dest)
+    assert (video['width'],video['height'],video['nb_read_frames'])==(160,120,'6')
+    assert any(x.get('rotation')==90 for x in video.get('side_data_list',[]))
+    assert d.detect_people.call_args.args[0].shape==(160,120,3)
 
 
 def test_delayed_audio(source,tmp_path):
@@ -290,3 +302,65 @@ def test_movie_timescale_rounding(tmp_path):
     assert stats['frames_processed']==31 and stats['fps_fraction']=='30'
     stream,=probe(output)
     assert stream['avg_frame_rate']=='30/1' and int(stream['nb_read_frames'])==31
+
+
+@pytest.mark.parametrize('extension,codec', [('webm','libvpx-vp9'),('wmv','wmv2'),('mpg','mpeg2video'),('flv','flv')])
+def test_extra_containers(extension,codec,tmp_path):
+    src=tmp_path/('extra.'+extension);dest=tmp_path/'extra.mp4'
+    ffmpeg('-f','lavfi','-i','testsrc2=size=160x120:rate=25','-frames:v','12','-c:v',codec,src)
+    d=Mock();d.detect_people.return_value=[]
+    stats=process_video(src,dest,d,1.0)
+    assert stats['frames_processed']==12
+    expected=timestamps(src);actual=timestamps(dest)
+    assert len(actual)==len(expected)==12
+    assert actual==pytest.approx([v-expected[0] if v is not None else i/25 for i,v in enumerate(expected)],abs=2e-5)
+
+
+def test_anamorphic_video(tmp_path):
+    src=tmp_path/'sar.mp4';dest=tmp_path/'sar_out.mp4'
+    ffmpeg('-f','lavfi','-i','testsrc2=size=160x120:rate=10','-frames:v','4','-vf','setsar=4/3','-c:v','libx264',src)
+    d=Mock();d.detect_people.return_value=[];process_video(src,dest,d)
+    video,=probe(dest);assert video['sample_aspect_ratio']=='4:3' and video['nb_read_frames']=='4'
+
+
+@pytest.mark.parametrize('extension,codec', [('mkv','libx265'),('webm','libaom-av1'),('mov','prores_ks'),('ts','mpeg2video')])
+def test_additional_codecs(extension,codec,tmp_path):
+    src=tmp_path/('codec.'+extension);dest=tmp_path/'codec.mp4'
+    opts=['-threads','2']
+    if codec=='libx265':opts+=['-x265-params','pools=2:frame-threads=1:log-level=error']
+    if codec=='libaom-av1':opts+=['-cpu-used','8']
+    ffmpeg('-f','lavfi','-i','testsrc2=size=160x120:rate=25','-frames:v','8','-c:v',codec,*opts,src)
+    d=Mock();d.detect_people.return_value=[];stats=process_video(src,dest,d)
+    assert stats['frames_processed']==8 and d.detect_people.call_count==8
+    stream,=probe(dest);assert (stream['width'],stream['height'],stream['nb_read_frames'])==(160,120,'8')
+
+
+def test_interlaced_preprocessing(tmp_path):
+    src=tmp_path/'interlaced.mpg';dest=tmp_path/'progressive.mp4'
+    ffmpeg('-f','lavfi','-i','testsrc2=size=160x120:rate=50','-vf','tinterlace=mode=interleave_top','-frames:v','8','-c:v','mpeg2video','-flags','+ilme+ildct',src)
+    d=Mock();d.detect_people.return_value=[];stats=process_video(src,dest,d)
+    video,=probe(dest);assert stats['frames_processed']==8 and video['field_order']=='progressive'
+    assert video['nb_read_frames']=='8' and (video['width'],video['height'])==(160,120)
+
+
+def test_nonstandard_extension_content_probe(source,tmp_path):
+    src=tmp_path/'recording.data';src.write_bytes(source.read_bytes());dest=tmp_path/'processed.mp4'
+    d=Mock();d.detect_people.return_value=[];assert process_video(src,dest,d)['frames_processed']==6
+
+
+def test_vfr_audio_preserved(tmp_path):
+    src=tmp_path/'vfr_audio.mp4';dest=tmp_path/'processed.mp4'
+    ffmpeg('-f','lavfi','-i','testsrc2=size=160x120:rate=10','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=0.8','-frames:v','6','-vf',r'setpts=if(lt(N\,3)\,N\,N+2)/10/TB','-fps_mode','vfr','-c:v','libx264','-c:a','aac',src)
+    d=Mock();d.detect_people.return_value=[]
+    with pytest.warns(RuntimeWarning,match='voices'):stats=process_video(src,dest,d,preserve_audio=True)
+    assert stats['frames_processed']==6 and stats['audio_preserved']
+    assert timestamps(dest)==pytest.approx(timestamps(src),abs=1e-5)
+
+
+def test_burst_vfr_timestamps_preserved(tmp_path):
+    src=tmp_path/'burst.mp4';dest=tmp_path/'burst_out.mp4'
+    ffmpeg('-f','lavfi','-i','testsrc2=size=160x120:rate=100','-frames:v','8','-vf',r'settb=1/1000,setpts=if(lt(N\,3)\,N*100\,200+(N-2)*10)','-enc_time_base','1/1000','-fps_mode','passthrough','-c:v','libx264','-bf','0','-movie_timescale','1000',src)
+    d=Mock();d.detect_people.return_value=[];stats=process_video(src,dest,d)
+    assert stats['frames_processed']==8 and d.detect_people.call_count==8
+    assert timestamps(dest)==pytest.approx(timestamps(src),abs=1e-6)
+    assert min(np.diff(timestamps(src)))==pytest.approx(.01)

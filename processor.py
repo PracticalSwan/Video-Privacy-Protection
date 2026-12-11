@@ -150,11 +150,18 @@ def blur_regions(frame: np.ndarray, regions: list[Region], intensity: float = 1.
 PROBE_TIMEOUT = 300
 ENCODE_TIMEOUT = 3600
 MUX_TIMEOUT = 300
-VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mov', '.mkv'}
+CFR_EXTENSIONS = {'.mp4', '.avi', '.mov', '.mkv'}
+VIDEO_EXTENSIONS = CFR_EXTENSIONS | {'.webm', '.wmv', '.asf', '.mpg', '.mpeg', '.ts', '.mts', '.m2ts', '.flv', '.f4v', '.3gp', '.3g2', '.m4v', '.ogv', '.ogg', '.mxf', '.vob', '.rm', '.rmvb', '.dv', '.nut', '.ivf', '.gif', '.apng', '.h264', '.hevc', '.av1'}
+# Local, single-file demuxers only. Never allow playlist/script/device demuxers.
+MEDIA_FORMATS = 'mov,avi,matroska,asf,asf_o,mpeg,mpegts,mpegvideo,flv,live_flv,ogg,mxf,rm,dv,nut,ivf,gif,apng,h264,hevc,av1,vc1,roq,wtv,gxf'
 
 
 class VideoProcessingError(RuntimeError):
     """Video cannot be processed or validated without silent data loss."""
+
+
+class _CompatibilityRequired(VideoProcessingError):
+    """Valid media needs the timestamp-aware compatibility path."""
 
 
 def _stop_process(process):
@@ -198,7 +205,7 @@ def _process_deadline(process, seconds, label):
 def _frame_records(path, selector, entries):
     """Stream FFprobe records and verify decode errors/exit status."""
     with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'mov,avi,matroska',
+        process = subprocess.Popen(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', MEDIA_FORMATS,
             '-select_streams', selector, '-show_frames', '-show_entries', 'frame='+entries,
             '-of', 'compact=p=0:nk=0', str(path)], stdout=subprocess.PIPE, stderr=errors,
             text=True, encoding='utf-8', errors='replace')
@@ -228,7 +235,7 @@ def _probe_video(path):
     silently alter unsupported geometry or cadence.
     """
     try:
-        result = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'mov,avi,matroska', '-show_streams', '-show_format', '-of', 'json', str(path)],
+        result = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', MEDIA_FORMATS, '-show_streams', '-show_format', '-of', 'json', str(path)],
                                 capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
         if result.returncode or result.stderr.strip():
             raise VideoProcessingError(f'FFprobe metadata failed: {result.stderr.strip()}')
@@ -236,30 +243,30 @@ def _probe_video(path):
         streams = metadata['streams']
         formats = set(metadata['format']['format_name'].split(','))
         if not formats.intersection({'mov', 'mp4', 'avi', 'matroska'}):
-            raise VideoProcessingError('Unsupported container; use MP4, AVI, MOV or MKV')
+            raise _CompatibilityRequired('Additional video container')
         videos = [s for s in streams if s.get('codec_type') == 'video']
         if len(videos) != 1 or videos[0].get('disposition', {}).get('attached_pic'):
-            raise VideoProcessingError('Expected exactly one ordinary video stream')
+            raise _CompatibilityRequired('Select an ordinary video stream')
         stream = videos[0]
         w, h = int(stream['width']), int(stream['height'])
         if w <= 0 or h <= 0 or w % 2 or h % 2:
-            raise VideoProcessingError('H.264/yuv420p requires positive even dimensions; convert the input explicitly before processing')
+            raise _CompatibilityRequired('Odd or nonstandard video geometry')
         if stream.get('sample_aspect_ratio') not in (None, 'N/A', '0:1', '1:1'):
-            raise VideoProcessingError('Non-square pixel geometry is unsupported; convert explicitly to square pixels')
+            raise _CompatibilityRequired('Non-square pixel geometry')
         if stream.get('field_order') not in (None, 'unknown', 'progressive'):
-            raise VideoProcessingError('Interlaced video is unsupported; deinterlace explicitly before processing')
+            raise _CompatibilityRequired('Interlaced video')
         if float(stream.get('tags', {}).get('rotate', 0)) % 360 or any(
             float(s.get('rotation', 0)) % 360 or s.get('side_data_type') == 'Display Matrix'
             for s in stream.get('side_data_list', [])
         ):
-            raise VideoProcessingError('Rotated/display-matrix video is unsupported; explicitly normalize its display orientation before processing')
-        fps = Fraction(stream['avg_frame_rate'])
+            raise _CompatibilityRequired('Display transformation metadata')
+        fps = Fraction(stream['avg_frame_rate'].replace('0/0','0/1'))
         time_base = Fraction(stream['time_base'])
         if fps <= 0 or time_base <= 0:
-            raise VideoProcessingError('Invalid video FPS or timing base')
+            raise _CompatibilityRequired('Missing nominal video rate or timing base')
         ticks = 1 / (fps * time_base)
         if ticks < 1:
-            raise VideoProcessingError('Unsupported CFR timing resolution')
+            raise _CompatibilityRequired('Nonstandard timing resolution')
         count = 0
         previous = -1
         with _frame_records(path, 'v:0', 'best_effort_timestamp,duration,width,height') as records:
@@ -270,12 +277,12 @@ def _probe_video(path):
                     continue
                 pts = int(fields['best_effort_timestamp'])
                 if pts <= previous or (count == 0 and pts != 0) or abs(pts - count * ticks) >= 1:
-                    raise VideoProcessingError('Unsupported CFR timing (VFR, nonzero start or missing frame); convert explicitly to CFR before processing')
+                    raise _CompatibilityRequired('Nonconstant or nonzero-origin frame timing')
                 if (int(fields['width']), int(fields['height'])) != (w, h):
                     raise VideoProcessingError('Changing video dimensions are not supported')
                 duration = fields.get('duration')
                 if duration not in (None, 'N/A', '0') and abs(int(duration) - ticks) >= 1:
-                    raise VideoProcessingError('Unsupported CFR frame duration')
+                    raise _CompatibilityRequired('Nonconstant frame duration')
                 previous = pts
                 count += 1
         if not count:
@@ -285,7 +292,7 @@ def _probe_video(path):
             raise VideoProcessingError('Declared frame count disagrees with decoded frames; possible truncation')
         duration_ts = stream.get('duration_ts')
         if duration_ts not in (None, 'N/A', 0, '0') and abs(int(duration_ts) - count * ticks) >= 1:
-            raise VideoProcessingError('Video duration disagrees with decoded CFR timing')
+            raise _CompatibilityRequired('Container duration differs from decoded CFR timing')
         return {'width': w, 'height': h, 'fps': fps, 'frames': count,
                 'codec': stream.get('codec_name'), 'pixel_format': stream.get('pix_fmt'),
                 'audio_streams': sum(s.get('codec_type') == 'audio' for s in streams),
@@ -332,8 +339,8 @@ def _movie_timescale(fps):
 
 def _mux_audio(video, source, destination, fps):
     command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-xerror', '-nostdin', '-n',
-               '-copyts', '-protocol_whitelist', 'file', '-format_whitelist', 'mov,avi,matroska', '-i', str(video),
-               '-protocol_whitelist', 'file', '-format_whitelist', 'mov,avi,matroska', '-i', str(source), '-map', '0:v:0', '-map', '1:a:0',
+               '-copyts', '-protocol_whitelist', 'file', '-format_whitelist', MEDIA_FORMATS, '-i', str(video),
+               '-protocol_whitelist', 'file', '-format_whitelist', MEDIA_FORMATS, '-i', str(source), '-map', '0:v:0', '-map', '1:a:0',
                '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-map_metadata', '-1',
                '-map_metadata:s:a', '-1', '-map_chapters', '-1', '-movie_timescale', str(_movie_timescale(fps)), '-movflags', '+faststart', str(destination)]
     result = subprocess.run(command, capture_output=True, timeout=MUX_TIMEOUT)
@@ -342,7 +349,7 @@ def _mux_audio(video, source, destination, fps):
 
 
 def process_video(input_path, output_path, detector, intensity=1.0, preserve_audio=False, progress=None):
-    """Process ordinary CFR video; return only after validated publication."""
+    """Process decodable local video; return only after validated publication."""
     try:
         return _process_video(input_path, output_path, detector, intensity, preserve_audio, progress)
     except FileExistsError:
@@ -372,10 +379,13 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
         raise FileExistsError(f'Output already exists: {destination}')
     if not source.is_file() or not destination.parent.is_dir() or destination.suffix.lower() != '.mp4':
         raise VideoProcessingError('Expected an input file and a new MP4 path in an existing output directory')
-    if source.suffix.lower() not in VIDEO_EXTENSIONS:
-        raise VideoProcessingError('Unsupported input extension; use MP4, AVI, MOV or MKV')
     source_signature = _source_signature(source)
-    info = _probe_video(source)
+    try:
+        if source.suffix.lower() not in CFR_EXTENSIONS:
+            raise _CompatibilityRequired('Additional video container')
+        info = _probe_video(source)
+    except _CompatibilityRequired:
+        return _process_compatible(source, destination, detector, intensity, preserve_audio, progress, source_signature, started)
     audio_bounds = None
     if preserve_audio and info['audio_streams']:
         audio_bounds = _audio_bounds(source, info)
@@ -390,7 +400,8 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
         cap = cv2.VideoCapture(str(source), cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 30000, cv2.CAP_PROP_READ_TIMEOUT_MSEC, 30000])
         try:
             if not cap.isOpened():
-                raise VideoProcessingError('OpenCV could not open the probed video')
+                cap.release()
+                return _process_compatible(source, destination, detector, intensity, preserve_audio, progress, source_signature, started)
             with tempfile.TemporaryFile() as errors:
                 command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-xerror', '-nostdin', '-n',
                            '-f', 'rawvideo', '-pixel_format', 'bgr24', '-video_size', f'{w}x{h}',
@@ -454,4 +465,187 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
             os.link(temporary, destination)
     stats['elapsed_seconds'] = time.perf_counter() - started
     stats['processing_fps'] = stats['frames_processed'] / stats['elapsed_seconds']
+    return stats
+
+
+def _media_streams(path):
+    """Inspect only a local, allowlisted media container."""
+    result = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
+        '-format_whitelist', MEDIA_FORMATS, '-show_streams', '-of', 'json', str(path)],
+        capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
+    if result.returncode or result.stderr.strip():
+        raise VideoProcessingError('FFprobe metadata failed: '+result.stderr.strip())
+    return json.loads(result.stdout)['streams']
+
+
+def _probe_media(path):
+    """Inspect decoded presentation timestamps and geometry."""
+    streams = _media_streams(path)
+    videos = [s for s in streams if s['codec_type']=='video' and not s.get('disposition', {}).get('attached_pic')]
+    if not videos:
+        raise VideoProcessingError('The uploaded file contains no ordinary video stream')
+    stream = next((s for s in videos if s.get('disposition', {}).get('default')), videos[0])
+    w, h = int(stream['width']), int(stream['height'])
+    if w < 1 or h < 1:
+        raise VideoProcessingError('Invalid video geometry')
+    base = Fraction(stream['time_base'])
+    if base <= 0:
+        raise VideoProcessingError('Invalid video time base')
+    rate = Fraction(stream.get('avg_frame_rate','0/1').replace('0/0','0/1'))
+    if rate <= 0:
+        rate = Fraction(stream.get('r_frame_rate','0/1').replace('0/0','0/1'))
+    pts, durations = [], []
+    inferred = 0
+    with _frame_records(path, str(stream['index']), 'best_effort_timestamp,duration,width,height') as records:
+        for fields in records:
+            if 'width' not in fields or 'height' not in fields:
+                continue
+            if (int(fields['width']),int(fields['height'])) != (w,h):
+                raise VideoProcessingError('Changing coded dimensions cannot be preserved in a single MP4 export')
+            raw = fields.get('best_effort_timestamp')
+            duration = fields.get('duration')
+            durations.append(int(duration)*base if duration not in (None,'N/A','0') else None)
+            if raw not in (None,'N/A'):
+                pts.append(int(raw)*base)
+            elif pts and durations[-2]:
+                inferred += 1
+                pts.append(pts[-1]+durations[-2])
+            elif rate > 0:
+                inferred += 1
+                pts.append(pts[-1]+1/rate if pts else Fraction(0))
+            else:
+                raise VideoProcessingError('Video has missing timestamps and no usable nominal rate')
+            if len(pts)>1 and pts[-1]<=pts[-2]:
+                raise VideoProcessingError('Duplicate or nonmonotonic decoded video timestamps')
+    if not pts:
+        raise VideoProcessingError('Video contains no decodable frames')
+    declared=stream.get('nb_frames')
+    if declared not in (None,'N/A','0') and int(declared)!=len(pts):
+        raise VideoProcessingError('Declared frame count disagrees with decoded frames; possible truncation')
+    tail=durations[-1] or (pts[-1]-pts[-2] if len(pts)>1 else (1/rate if rate>0 else base))
+    if tail<=0:
+        raise VideoProcessingError('Invalid final frame duration')
+    start=pts[0]; times=[v-start for v in pts]; end=times[-1]+tail
+    sar=stream.get('sample_aspect_ratio','1:1')
+    sar=Fraction(sar.replace(':','/')) if sar not in ('N/A','0:1',None) else Fraction(1)
+    side=next((x for x in stream.get('side_data_list',[]) if x.get('side_data_type')=='Display Matrix'),{})
+    rotation=float(side.get('rotation',stream.get('tags',{}).get('rotate',0)))
+    matrix=None
+    if side.get('displaymatrix'):
+        matrix=[int(v) for line in side['displaymatrix'].splitlines() if ':' in line for v in line.split(':',1)[1].split()]
+        if len(matrix)!=9:raise VideoProcessingError('Invalid display matrix')
+    return dict(width=w,height=h,frames=len(times),fps=Fraction(len(times),1)/end,
+                times=times,duration=end,start=start,base=base,index=int(stream['index']),
+                codec=stream.get('codec_name'),pixel_format=stream.get('pix_fmt'),sar=sar,
+                rotation=rotation,matrix=matrix,inferred_timestamps=inferred,interlaced=stream.get('field_order') not in (None,'unknown','progressive'),
+                audio_streams=sum(s['codec_type']=='audio' for s in streams),audio=[s for s in streams if s['codec_type']=='audio'])
+
+
+def _timing_scale(info):
+    scale=info['duration'].denominator
+    for t in info['times']:
+        scale=math.lcm(scale,t.denominator)
+        if scale>2147483647:
+            break
+    if scale>2147483647:
+        raise VideoProcessingError('Video timestamps exceed the MP4 time-base range')
+    return scale
+
+
+def _validate_media(source, output):
+    if any(source[k]!=output[k] for k in ('width','height','frames','sar','times','duration')):
+        raise VideoProcessingError('Encoded video does not preserve decoded geometry, timestamps or duration')
+    if source['matrix'] is not None and source['matrix']!=output['matrix']:
+        raise VideoProcessingError('Encoded video does not preserve the display matrix')
+    if source['rotation']%360!=output['rotation']%360:
+        raise VideoProcessingError('Encoded video does not preserve display rotation')
+
+
+def _process_compatible(source,destination,detector,intensity,preserve_audio,progress,signature,started):
+    """Timestamp-aware encoding of each source frame, without CFR conversion."""
+    import av
+    info=_probe_media(source);w,h,total=info['width'],info['height'],info['frames']
+    scale=_timing_scale(info);base=Fraction(1,scale)
+    pix_fmt='yuv444p' if w%2 or h%2 else 'yuv420p'
+    stats=dict(frames_processed=0,person_detections=0,face_detections=0,face_regions=0,fallback_regions=0,
+               width=w,height=h,fps=float(info['fps']),fps_fraction=str(info['fps']),audio_preserved=False,
+               timing='source timestamps',pixel_format=pix_fmt,video_index=info['index'],
+               inferred_timestamps=info['inferred_timestamps'])
+    audio_bounds=None
+    if preserve_audio and info['audio_streams']:
+        audio_bounds=_audio_bounds(source,info)
+        if info['start']!=0:
+            raise VideoProcessingError('Optional audio preservation requires zero-origin video; disable audio to process this source')
+        warnings.warn('Preserving original audio; voices can identify people.',RuntimeWarning,stacklevel=2)
+    # Decode with the system FFmpeg, preserving coded geometry; rotate model input
+    # into display orientation and undo the rotation before encoding.
+    turn=round(info['rotation']/90)%4
+    filters=['yadif=mode=send_frame:parity=auto:deint=interlaced'] if info['interlaced'] else []
+    with tempfile.TemporaryDirectory(prefix='.privacy-',dir=destination.parent) as directory:
+        temporary=Path(directory)/'video.mp4'
+        command=['ffmpeg','-hide_banner','-loglevel','error','-xerror','-nostdin','-protocol_whitelist','file','-format_whitelist',MEDIA_FORMATS,
+                 '-noautorotate','-i',str(source),'-map',f"0:{info['index']}",'-an','-sn','-dn']
+        # The raw pixel pipe has no timestamp payload. Give it a synthetic,
+        # monotonic clock; the independently probed timeline is reapplied below.
+        filters += ['settb=1/25','setpts=N']
+        command+=['-vf',','.join(filters),'-enc_time_base','1/25','-fps_mode','passthrough','-pix_fmt','bgr24','-f','rawvideo','pipe:1']
+        with tempfile.TemporaryFile() as errors:
+            decoder=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=errors)
+            try:
+                with _process_deadline(decoder,ENCODE_TIMEOUT,'FFmpeg decoding'), av.open(str(temporary),'w',format='mp4',options={'movflags':'+faststart','movie_timescale':str(scale),'video_track_timescale':str(scale)}) as container:
+                    rate=info['fps'].limit_denominator(100000)
+                    stream=container.add_stream('libx264',rate=rate)
+                    stream.width=w;stream.height=h;stream.pix_fmt=pix_fmt
+                    stream.time_base=base;stream.codec_context.time_base=base
+                    stream.codec_context.sample_aspect_ratio=info['sar']
+                    stream.codec_context.max_b_frames=0
+                    stream.options={'preset':'fast','crf':'18','tune':'zerolatency'}
+                    if info['matrix'] is not None:stream.set_display_matrix(info['matrix'])
+                    elif info['rotation']:stream.set_display_rotation(info['rotation'])
+                    frame_ticks=[int(t*scale) for t in info['times']]
+                    ends=frame_ticks[1:]+[int(info['duration']*scale)]
+                    duration_by_pts=dict(zip(frame_ticks,(b-a for a,b in zip(frame_ticks,ends))))
+                    def mux(packets):
+                        for packet in packets:
+                            key=int(packet.pts*packet.time_base*scale)
+                            packet.duration=int(Fraction(duration_by_pts[key],scale)/packet.time_base)
+                            container.mux(packet)
+                    for i,pts in enumerate(frame_ticks):
+                        data=decoder.stdout.read(w*h*3)
+                        if len(data)!=w*h*3:raise VideoProcessingError('Incomplete decoded frame stream')
+                        frame=np.frombuffer(data,np.uint8).reshape(h,w,3)
+                        upright=np.ascontiguousarray(np.rot90(frame,turn))
+                        regions,people,faces=_estimate_with_counts(upright,detector)
+                        processed=blur_regions(upright,regions,intensity)
+                        encoded=av.VideoFrame.from_ndarray(np.ascontiguousarray(np.rot90(processed,-turn)),format='bgr24')
+                        encoded.pts=pts;encoded.time_base=base
+                        mux(stream.encode(encoded))
+                        stats['frames_processed']+=1;stats['person_detections']+=people;stats['face_detections']+=faces
+                        stats['face_regions']+=sum(m=='face' for _,m in regions);stats['fallback_regions']+=sum(m=='fallback' for _,m in regions)
+                        if progress is not None:progress(i+1,total)
+                        if time.perf_counter()-started>ENCODE_TIMEOUT:raise VideoProcessingError('Video processing timed out')
+                    if decoder.stdout.read(1):raise VideoProcessingError('Unexpected extra decoded frames')
+                    code=decoder.wait(timeout=120);message=_stderr_text(errors)
+                    if code or message:raise VideoProcessingError('FFmpeg decode failed: '+(message or str(code)))
+                    mux(stream.encode(None))
+            except av.error.FFmpegError as exc:
+                raise VideoProcessingError(f'Timestamp-aware encoding failed: {exc}') from exc
+            finally:_stop_process(decoder)
+        if _source_signature(source)!=signature:raise VideoProcessingError('Input video changed during processing')
+        if audio_bounds is not None:
+            muxed=Path(directory)/'with_audio.mp4'
+            _mux_audio(temporary,source,muxed,Fraction(scale));temporary=muxed
+        output=_probe_media(temporary);_validate_media(info,output)
+        if output['codec']!='h264' or output['audio_streams']!=int(audio_bounds is not None):
+            raise VideoProcessingError('Encoded video failed codec or audio validation')
+        if audio_bounds is not None:
+            actual=_audio_bounds(temporary,output);tolerance=Fraction(2048,audio_bounds[2])+Fraction(1,1000)
+            if output['audio'][0].get('codec_name')!='aac' or actual[2:]!=audio_bounds[2:] or any(abs(a-b)>tolerance for a,b in zip(actual[:2],audio_bounds[:2])):
+                raise VideoProcessingError('Encoded audio failed decoded A/V timing or format validation')
+            stats['audio_preserved']=True
+        if _source_signature(source)!=signature:raise VideoProcessingError('Input video changed during validation')
+        if os.name=='nt':os.rename(temporary,destination)
+        else:os.link(temporary,destination)
+    stats['elapsed_seconds']=time.perf_counter()-started
+    stats['processing_fps']=total/stats['elapsed_seconds']
     return stats

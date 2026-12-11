@@ -23,7 +23,7 @@ Download and verify the two pretrained weights using [models/README.md](models/R
 
 Open http://127.0.0.1:7860. Upload a video, select blur intensity, process, preview and download. Download the processed MP4 before closing the app; its working folder is temporary. Use `--device cpu` to force CPU. Audio is removed by default; preserving audio can reveal identity.
 
-Supported input containers: MP4, AVI, MOV, MKV with supported codecs, constant frame rate, even dimensions and no rotation metadata. Unsupported timing/geometry is rejected rather than silently converted. Output: H.264 MP4 at the original supported resolution and frame rate. All processing is local; review the entire export before sharing. Missed people, incomplete masks, voice and other identity cues may remain. Gaussian blur is not guaranteed anonymization.
+Upload ordinary local videos directly: MP4, AVI, MOV, MKV, WebM, WMV, MPEG, FLV, TS and other supported single-file containers. FFmpeg automatically decodes and preprocesses frames; variable frame timing, rotation, odd dimensions, non-square pixels and interlacing are handled without manual conversion. The H.264 MP4 download preserves coded frame dimensions and decoded presentation timing; compatible browser previews may be padded or converted separately. Audio is removed by default. Corrupt, encrypted, unsupported codecs, irreconcilable timestamps or changing coded dimensions can still fail explicitly. Available disk space and processing limits apply. Review every output before sharing; blur is not guaranteed anonymization.
 
 ## Tests
 

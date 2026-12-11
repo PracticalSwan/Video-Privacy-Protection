@@ -101,3 +101,25 @@ def test_progress_and_success_callback(service, monkeypatch):
     assert result[-1][1] == result[-1][2] and Path(result[-1][2]).is_file()
     assert result[-1][3].startswith('Complete')
     assert events == [(0, 'Validating input and loading models'), ((1, 2), 'Processing frame 1/2'), ((2, 2), 'Verifying output and preparing preview')]
+
+
+def test_odd_video_preview_and_download(service):
+    import subprocess, json
+    svc,uploads,runs,factory=service
+    factory.return_value.detect_people.return_value=[]
+    src=uploads/'odd.mp4'
+    subprocess.run(['ffmpeg','-v','error','-n','-f','lavfi','-i','testsrc=size=161x121:rate=5','-frames:v','3','-c:v','libx264','-pix_fmt','yuv444p',str(src)],check=True)
+    result=svc.process(str(src),1.,False)
+    assert result.preview != result.output and result.preview.is_file()
+    for path,size in [(result.output,(161,121)),(result.preview,(162,122)),(result.original,(162,122))]:
+        stream=json.loads(subprocess.check_output(['ffprobe','-v','error','-count_frames','-select_streams','v:0','-show_streams','-of','json',str(path)]))['streams'][0]
+        assert (stream['width'],stream['height'])==size and stream['nb_read_frames']=='3'
+
+
+def test_upload_nonstandard_extension(service):
+    import subprocess
+    svc,uploads,_,factory=service
+    factory.return_value.detect_people.return_value=[]
+    source=uploads/'movie.data'
+    subprocess.run(['ffmpeg','-v','error','-n','-f','lavfi','-i','testsrc2=size=160x120:rate=5','-frames:v','3','-c:v','libx264','-f','mp4',str(source)],check=True)
+    assert svc.process(str(source),1.,False).stats['frames_processed']==3

@@ -71,6 +71,19 @@ async function run() {
     assert.match(await stats.inputValue(),/Frames processed: 24/);
     const [file2]=await Promise.all([page.waitForEvent('download',{timeout:30000}),download.click()]);await file2.saveAs(path.join(tmp,'repeat.mp4'));assert.equal(probe(path.join(tmp,'repeat.mp4'))[0].nb_read_frames,'24');
     console.log('Repeat AVI upload, converted original preview and download verified');
+    const odd=path.join(tmp,'odd vfr.mp4');
+    execFileSync('ffmpeg',['-v','error','-n','-f','lavfi','-i','testsrc=size=161x121:rate=10','-frames:v','6','-vf',"setpts='if(lt(N,3),N,N+2)/10/TB'",'-fps_mode','vfr','-c:v','libx264','-pix_fmt','yuv444p',odd]);
+    await choose(odd);await process();assert.match(await status.inputValue(),/^Complete/);
+    assert.match(await stats.inputValue(),/Frames processed: 6/);
+    assert.equal((await checkVideo('original')).width,162);
+    assert.equal((await checkVideo('processed')).height,122);
+    const [file3]=await Promise.all([page.waitForEvent('download',{timeout:30000}),download.click()]);
+    const oddOut=path.join(tmp,'odd-download.mp4');await file3.saveAs(oddOut);
+    const oddStream=probe(oddOut)[0];assert.equal(oddStream.width,161);assert.equal(oddStream.height,121);assert.equal(oddStream.nb_read_frames,'6');
+    function timeline(p){return JSON.parse(execFileSync('ffprobe',['-v','error','-select_streams','v:0','-show_frames','-show_entries','frame=best_effort_timestamp_time','-of','json',p],{encoding:'utf8'})).frames.map(f=>f.best_effort_timestamp_time);}
+    assert.deepEqual(timeline(oddOut),timeline(odd));
+    console.log('Odd-size VFR upload, padded browser previews and exact source-size/timeline download verified');
+
     await page.setViewportSize({width:390,height:844});await page.screenshot({path:path.join(root,'screenshots','b06_mobile.png'),fullPage:true});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+2),'mobile horizontal overflow');
   }

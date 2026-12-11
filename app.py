@@ -13,8 +13,8 @@ import gradio as gr
 from gradio.processing_utils import video_is_playable
 
 from detector import Detector, DetectionError
-from processor import (MIN_INTENSITY, MAX_INTENSITY, VIDEO_EXTENSIONS,
-                       VideoProcessingError, process_video)
+from processor import (MIN_INTENSITY, MAX_INTENSITY, VIDEO_EXTENSIONS, MEDIA_FORMATS,
+                       VideoProcessingError, process_video, _media_streams)
 
 TITLE = 'Automatic Video Privacy Protection'
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -27,17 +27,21 @@ class Result:
     original: Path | None
     output: Path
     stats: dict
+    preview: Path | None = None
 
 
 def _original_preview(source, run):
     """Convert only the comparison preview when needed; never the actual input."""
-    if source.suffix.lower() == '.mp4' and video_is_playable(str(source)):
+    streams = _media_streams(source)
+    videos = [s for s in streams if s['codec_type']=='video' and not s.get('disposition',{}).get('attached_pic')]
+    selected = next((s for s in videos if s.get('disposition',{}).get('default')), videos[0])
+    if source.suffix.lower() == '.mp4' and len(videos)==1 and selected.get('pix_fmt')=='yuv420p' and video_is_playable(str(source)):
         return source
     preview = run / 'original-preview.mp4'
     command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-xerror', '-nostdin', '-n',
-               '-protocol_whitelist', 'file', '-format_whitelist', 'mov,avi,matroska',
-               '-i', str(source), '-map', '0:v:0', '-an', '-c:v', 'libx264', '-preset', 'fast',
-               '-crf', '23', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(preview)]
+               '-protocol_whitelist', 'file', '-format_whitelist', MEDIA_FORMATS,
+               '-i', str(source), '-map', f"0:{selected['index']}", '-an', '-c:v', 'libx264', '-preset', 'fast',
+               '-crf', '23', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', '-movflags', '+faststart', str(preview)]
     result = subprocess.run(command, capture_output=True, timeout=300)
     if result.returncode or not preview.is_file() or not preview.stat().st_size:
         raise VideoProcessingError('Original preview conversion failed')
@@ -68,10 +72,11 @@ class VideoService:
         source = Path(upload).resolve()
         if not source.is_relative_to(self.uploads):
             raise ValueError('Select a local video using the upload control.')
-        if source.suffix.lower() not in VIDEO_EXTENSIONS:
-            raise ValueError('Supported uploads: MP4, AVI, MOV and MKV.')
         if not source.is_file() or not source.stat().st_size:
             raise ValueError('The uploaded video is missing or empty.')
+        if source.suffix.lower() not in VIDEO_EXTENSIONS:
+            if not any(s['codec_type']=='video' and not s.get('disposition',{}).get('attached_pic') for s in _media_streams(source)):
+                raise ValueError('Select a local video file containing a video stream.')
         if isinstance(intensity, bool) or not isinstance(intensity, (int, float)) or not MIN_INTENSITY <= intensity <= MAX_INTENSITY:
             raise ValueError('Blur intensity must be between 0.5 and 3.0.')
         with self.lock:
@@ -90,7 +95,16 @@ class VideoService:
                 except (VideoProcessingError, OSError, subprocess.SubprocessError) as exc:
                     LOG.warning('Original preview unavailable: %s', exc)
                     original = None
-                return Result(run, original, output, stats)
+                preview = output
+                if stats.get('pixel_format') == 'yuv444p':
+                    preview = run / 'processed-preview.mp4'
+                    command = ['ffmpeg','-v','error','-xerror','-nostdin','-n','-protocol_whitelist','file','-i',str(output),'-map','0:v:0','-map','0:a?','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-c:v','libx264','-pix_fmt','yuv420p','-fps_mode','passthrough','-c:a','copy','-movflags','+faststart',str(preview)]
+                    try:
+                        subprocess.run(command,check=True,capture_output=True,timeout=300)
+                    except (OSError,subprocess.SubprocessError):
+                        LOG.warning('Processed preview conversion failed; validated download remains available.')
+                        preview = None
+                return Result(run, original, output, stats, preview)
             except BaseException:
                 self.discard(run)
                 raise
@@ -98,12 +112,13 @@ class VideoService:
 
 def _stats_text(stats):
     return (f"Frames processed: {stats['frames_processed']}\n"
-            f"Resolution: {stats['width']} x {stats['height']} | Source FPS: {stats['fps']:.3g}\n"
+            f"Resolution: {stats['width']} x {stats['height']} | Average FPS: {stats['fps']:.3g}\n"
             f"Person detections: {stats['person_detections']} | Face detections: {stats['face_detections']}\n"
             f"Face regions: {stats['face_regions']} | Fallback regions: {stats['fallback_regions']}\n"
             f"Device: {stats['device'].upper()} | Audio: {'preserved' if stats['audio_preserved'] else 'removed / absent'}\n"
             f"Elapsed: {stats['elapsed_seconds']:.2f} s | Processing: {stats['processing_fps']:.2f} FPS\n"
-            "Counts are frame-level occurrences, not unique people.")
+            "Counts are frame-level occurrences, not unique people."
+            + (f"\nReconstructed missing timestamps: {stats['inferred_timestamps']}" if stats.get('inferred_timestamps') else ""))
 
 
 def run_ui(service, upload, intensity, preserve_audio, previous, progress):
@@ -120,7 +135,9 @@ def run_ui(service, upload, intensity, preserve_audio, previous, progress):
         status = 'Complete. Review the processed video before sharing.'
         if result.original is None:
             status += ' Original preview unavailable; verified export is ready.'
-        yield (str(result.original) if result.original else None, str(result.output), str(result.output),
+        if result.preview is None:
+            status += ' Processed preview unavailable; verified export is ready.'
+        yield (str(result.original) if result.original else None, str(result.preview) if result.preview else None, str(result.output),
                status, str(result.run_dir), _stats_text(result.stats), *enabled)
     except (ValueError, VideoProcessingError, DetectionError, OSError) as exc:
         LOG.warning('Processing rejected: %s', exc)
@@ -141,12 +158,12 @@ def build_app(service):
         gr.Markdown('Upload a supported video, adjust blur, then process and review the complete result. All processing runs on this computer. **Review before sharing:** missed detections and other identity cues can remain.')
         with gr.Row():
             with gr.Column(scale=1, min_width=300):
-                upload = gr.File(label='Upload video (MP4, AVI, MOV, MKV)', file_types=sorted(VIDEO_EXTENSIONS), type='filepath', elem_id='upload')
+                upload = gr.File(label='Upload video (MP4, AVI, MOV, MKV, WebM and more)', file_types=None, type='filepath', elem_id='upload')
                 intensity = gr.Slider(MIN_INTENSITY, MAX_INTENSITY, value=1.0, step=.1, label='Blur intensity', elem_id='intensity')
                 audio = gr.Checkbox(value=False, label='Preserve original audio (voices may identify people)', elem_id='audio')
                 process = gr.Button('Process video', variant='primary', elem_id='process')
                 status = gr.Textbox(value='Upload a video to begin.', label='Status', interactive=False, lines=2, elem_id='status')
-                gr.Markdown('Supported: ordinary constant-frame-rate video with even dimensions and no rotation metadata. Unsupported timing or geometry is rejected without modifying the input. Converted original previews are muted.')
+                gr.Markdown('Preprocessing handles supported codecs, variable frame rates, rotation and odd dimensions automatically. The original file is unchanged. Browser previews may use compatible padding or conversion; the download preserves coded dimensions and frame timing.')
             with gr.Column(scale=2, min_width=340):
                 with gr.Row():
                     original = gr.Video(label='Original preview (unprotected)', interactive=False, height=280, buttons=[], elem_id='original')
@@ -184,7 +201,7 @@ def main():
         try:
             demo.launch(server_name='127.0.0.1', server_port=args.port, share=False,
                         show_error=False, allowed_paths=[str(runs)], blocked_paths=[str(PROJECT_ROOT)],
-                        max_file_size='1gb', footer_links=[], enable_monitoring=False, strict_cors=True,
+                        footer_links=[], enable_monitoring=False, strict_cors=True,
                         theme=gr.themes.Soft(primary_hue='teal', neutral_hue='slate'),
                         css='@media (max-width: 600px) { #stats textarea { min-height: 260px !important; } }')
         finally:
