@@ -9,7 +9,7 @@ Downloaded locally on 2026-12-10 from official upstream repositories. The applic
 
 ## Sources and reproducible acquisition
 
-From the project root in PowerShell (on a fresh copy without the weights):
+The course ZIP includes both verified weights. These commands are only needed for a GitHub source checkout or to restore missing files. From the project root in PowerShell:
 
 ```powershell
 curl.exe --fail --location --output models/yolo11n.pt https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt
@@ -21,6 +21,6 @@ Compare both hashes and sizes with the table before loading. Do not use untruste
 
 ## Licensing and submission
 
-- YOLO11: https://docs.ultralytics.com/models/yolo11/ ; https://www.ultralytics.com/license ; https://github.com/ultralytics/assets/releases/tag/v8.3.0 . Ultralytics distributes YOLO models under AGPL-3.0 or a separate Enterprise license. Educational use is not a blanket exemption. If distributing an AGPL-covered application or weights, comply with applicable corresponding-source, license and notice obligations; check the upstream terms before final submission. The original project code is MIT-licensed; the combined YOLO application is distributed under AGPL-3.0. Prefer linking to the acquisition instructions. Do not bundle weights unless you have verified the applicable redistribution terms.
-- YuNet: https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet ; [MIT license](https://raw.githubusercontent.com/opencv/opencv_zoo/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet/LICENSE). Redistribution requires retaining the copyright and permission notice. See upstream text.
-- Both binaries are excluded by the existing `.gitignore`. Actual detector inference was verified on CPU and CUDA. No generalized accuracy or privacy performance is claimed.
+- YOLO11n: unmodified official [v8.3.0 asset](https://github.com/ultralytics/assets/releases/tag/v8.3.0), AGPL-3.0. The integrated application is supplied under [AGPL-3.0](../LICENSE-AGPL); its complete project source is included and available at https://github.com/PracticalSwan/Video-Privacy-Protection. Upstream code and model information: https://github.com/ultralytics/ultralytics and https://www.ultralytics.com/license. No custom training or weight modifications.
+- YuNet: unmodified [OpenCV Zoo model](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_detection_yunet), MIT. The original copyright and permission notice is included in [LICENSE-YuNet](LICENSE-YuNet).
+- Both binaries are included in the local course ZIP only, and excluded from GitHub by the existing `.gitignore`. Actual detector inference was verified on CPU and CUDA. No generalized accuracy or privacy performance is claimed.
