@@ -347,3 +347,32 @@ def test_custom_person_threshold_not_lowered_on_miss(backend):
     frame[:, :500] = 180
     assert Detector(person_conf=.5).detect_people(frame) == []
     assert [c.kwargs['conf'] for c in person.predict.call_args_list] == [.5]*4
+
+
+def test_augmented_miss_retry_recovers_plausible_side_crop_only(backend):
+    person, _, _, _ = backend
+    empty = SimpleNamespace(boxes=SimpleNamespace(data=torch.empty((0,6))))
+    found = SimpleNamespace(boxes=SimpleNamespace(data=torch.tensor([
+        [1540,320,1913,1063,.236,0], [1830,745,1920,1067,.264,0],
+        [100,200,400,1060,.28,0], [0,20,140,300,.25,0]])))
+    person.predict.side_effect = [[empty]]*6 + [[found]]
+    frame = np.full((1080,1920,3),110,np.uint8)
+    frame[:, :500] = 180
+    boxes = Detector().detect_people(frame)
+    assert [b[:4] for b in boxes] == [(1540,320,1913,1063)]
+    assert person.predict.call_args.kwargs['augment'] is True
+    assert person.predict.call_args.kwargs['conf'] == .20
+
+
+def test_augmented_miss_retry_does_not_leave_augmentation_enabled(backend):
+    person, _, _, _ = backend
+    empty = SimpleNamespace(boxes=SimpleNamespace(data=torch.empty((0,6))))
+    found = SimpleNamespace(boxes=SimpleNamespace(data=torch.tensor([[1540,320,1913,1063,.236,0]])))
+    regular = SimpleNamespace(boxes=SimpleNamespace(data=torch.tensor([[100,100,400,900,.9,0]])))
+    person.predict.side_effect = [[empty]]*6 + [[found],[regular]]
+    frame = np.full((1080,1920,3),110,np.uint8)
+    frame[:, :500] = 180
+    d = Detector()
+    assert d.detect_people(frame)
+    assert d.detect_people(frame)[0][:4] == (100,100,400,900)
+    assert person.predict.call_args.kwargs['augment'] is False

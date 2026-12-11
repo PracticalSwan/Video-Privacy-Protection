@@ -313,3 +313,27 @@ def test_partial_side_crop_neck_depth_uses_visible_height(person,minimum_bottom)
     assert method == 'fallback'
     assert (x1,x2) == (person[0],person[2])
     assert minimum_bottom <= y2 <= person[3]
+
+
+def test_wide_tight_side_crop_neck_reaches_lower_boundary():
+    frame = np.zeros((1080,1920,3),np.uint8)
+    d = stub([(1056,394,1918,1068,.69)],[[]])
+    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
+    assert method == 'fallback' and (x1,x2) == (1056,1918)
+    assert 1020 <= y2 <= 1068
+
+
+@pytest.mark.parametrize('transpose', [False, True])
+def test_narrow_blur_obscures_detail_along_long_axis(transpose):
+    frame = np.zeros((420,100,3),np.uint8)
+    frame[185:235,10:90] = 255
+    if transpose:
+        frame = frame.transpose(1,0,2).copy()
+    region = (10,10,90,410) if not transpose else (10,10,410,90)
+    out = blur_regions(frame,[(region,'fallback')])
+    point = (210,50) if not transpose else (50,210)
+    assert out[point][0] < 120
+    mask = np.zeros(frame.shape[:2],bool)
+    x,y,X,Y = region
+    mask[y:Y,x:X] = True
+    np.testing.assert_array_equal(out[~mask], frame[~mask])

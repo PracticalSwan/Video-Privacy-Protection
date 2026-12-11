@@ -86,14 +86,14 @@ class Detector:
         except Exception as exc:
             raise DetectionError(f'Failed to load local detection models: {exc}') from exc
 
-    def _predict_people(self, frame, imgsz=None, confidence=None):
+    def _predict_people(self, frame, imgsz=None, confidence=None, augment=False):
         return self._person.predict(source=frame, classes=[0], conf=self.person_conf if confidence is None else confidence,
                                     imgsz=imgsz or (960 if max(frame.shape[:2]) > 640 else 640),
                                     device=self.device, verbose=False, save=False,
-                                    show=False, stream=False)
+                                    show=False, stream=False, augment=augment)
 
     def detect_people(self, frame: np.ndarray) -> list[Box]:
-        """Return clipped person boxes; default-policy edge retries may use .25."""
+        """Return clipped person boxes; default-policy edge retries may use lower confidence."""
         w, h = _image_size(frame)
         if not w or not h:
             raise ValueError('Cannot detect people in an empty frame')
@@ -124,15 +124,25 @@ class Detector:
                              and b[3]-b[1] >= .25*h]
                     if boxes:
                         break
+                if not boxes:
+                    # A final augmented pass can recover a dim, tall crop;
+                    # reject isolated torso fragments and interior detections.
+                    candidates = self._detect_people_once(frame, imgsz=640, confidence=.20, augment=True)
+                    boxes = [b for b in candidates if
+                             (b[0] <= .01*w or b[2] >= .99*w)
+                             and b[1] <= .50*h and b[3] >= .95*h
+                             and b[3]-b[1] >= .50*h]
         return boxes
 
-    def _detect_people_once(self, frame, imgsz=None, confidence=None):
+    def _detect_people_once(self, frame, imgsz=None, confidence=None, augment=False):
         h, w = frame.shape[:2]
         options = {}
         if imgsz is not None:
             options['imgsz'] = imgsz
         if confidence is not None:
             options['confidence'] = confidence
+        if augment:
+            options['augment'] = True
         try:
             results = self._predict_people(frame, **options)
         except Exception as exc:

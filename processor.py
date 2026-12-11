@@ -137,6 +137,8 @@ def _estimate_with_counts(frame, detector):
                     # Upright side crops and tightly framed upper bodies need
                     # more depth; wide bent figures retain the smaller mask.
                     depth = max(depth, min(.85 * ph, max(.75 * ph, .95 * pw)))
+                    if pw / ph >= 1.0 and py1 >= .30 * h:
+                        depth = max(depth, .95 * ph)
                 elif pw / ph >= .8:
                     depth = max(depth, .45 * ph)
             elif pw / ph >= .8:
@@ -175,18 +177,19 @@ def blur_regions(frame: np.ndarray, regions: list[Region], intensity: float = 1.
     for x1, y1, x2, y2 in sorted(boxes, key=lambda b: ((b[2]-b[0])*(b[3]-b[1]), b)):
         roi = output[y1:y2, x1:x2]
         rw, rh = x2-x1, y2-y1
-        # Blur at a bounded working scale, so the kernel cap does not make
-        # a large face proportionally less obscured than a small one.
-        scale = min(1., 240 / min(rw, rh))
-        sw, sh = max(1, round(rw*scale)), max(1, round(rh*scale))
-        work = cv2.resize(roi, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1 else np.ascontiguousarray(roi)
-        k = _kernel(sw, sh, 1.8 * float(intensity))
-        if k == 0:
+        # Scale each dimension independently, so a narrow crop still
+        # obscures coarse detail along its long axis. Bound both work axes.
+        sw, sh = min(rw, 240), min(rh, 240)
+        kx, ky = _kernel(sw, sw, 1.8 * float(intensity)), _kernel(sh, sh, 1.8 * float(intensity))
+        if not kx or not ky:
             roi[:] = np.rint(roi.mean(axis=(0, 1))).astype(np.uint8)
         else:
-            blurred = cv2.GaussianBlur(work, (k, k), .14 * min(sw, sh) * float(intensity),
+            resize = (sw, sh) != (rw, rh)
+            work = cv2.resize(roi, (sw, sh), interpolation=cv2.INTER_AREA) if resize else np.ascontiguousarray(roi)
+            blurred = cv2.GaussianBlur(work, (kx, ky), .14 * sw * float(intensity),
+                                       sigmaY=.14 * sh * float(intensity),
                                        borderType=cv2.BORDER_REPLICATE | cv2.BORDER_ISOLATED)
-            roi[:] = cv2.resize(blurred, (rw, rh), interpolation=cv2.INTER_LINEAR) if scale < 1 else blurred
+            roi[:] = cv2.resize(blurred, (rw, rh), interpolation=cv2.INTER_LINEAR) if resize else blurred
     return output
 
 
