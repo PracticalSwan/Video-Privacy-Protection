@@ -102,7 +102,7 @@ async function run() {
     await waitStatus('Ready to process');assert.equal(await download.count(),0);
     console.log('Changed blur strength clears prior output');
   }
-  console.log('Page errors:',JSON.stringify(errors));console.log('External requests:',JSON.stringify([...new Set(external)]));assert.equal(errors.length,0);
+  console.log('Page errors:',JSON.stringify(errors));console.log('External requests:',JSON.stringify([...new Set(external)]));assert.equal(errors.length,0);assert.equal(external.length,0,'Unexpected external browser request');
  } finally {await browser.close();fs.rmSync(tmp,{recursive:true,force:true});}
 }
 run().catch(e=>{console.error(e);process.exitCode=1});

@@ -13,7 +13,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip check
 ```
 
-Download and verify the two pretrained weights using [models/README.md](models/README.md). The pinned environment was verified on Windows; the CUDA build can also run on CPU.
+Download and verify the two pretrained weights using [models/README.md](models/README.md). The pinned environment was verified on Windows; the CUDA build can also run on CPU. The download commands require internet access, but processing uses local model files.
 
 ## Run
 
@@ -23,7 +23,7 @@ Download and verify the two pretrained weights using [models/README.md](models/R
 
 Open http://127.0.0.1:7860. Upload a video, select blur intensity, process, preview and download. Download the processed MP4 before closing the app; its working folder is temporary. Use `--device cpu` to force CPU. Audio is removed by default; preserving audio can reveal identity.
 
-Upload ordinary local videos directly: MP4, AVI, MOV, MKV, WebM, WMV, MPEG, FLV, TS and other supported single-file containers. FFmpeg automatically decodes and preprocesses frames; variable frame timing, rotation, odd dimensions, non-square pixels and interlacing are handled without manual conversion. The H.264 MP4 download preserves coded frame dimensions and decoded presentation timing; compatible browser previews may be padded or converted separately. Audio is removed by default. Corrupt, encrypted, unsupported codecs, irreconcilable timestamps or changing coded dimensions can still fail explicitly. Available disk space and processing limits apply. Review every output before sharing; blur is not guaranteed anonymization.
+Upload ordinary local videos directly: MP4, AVI, MOV, MKV, WebM, WMV, MPEG, FLV, TS and other supported single-file containers. FFmpeg automatically decodes and preprocesses frames; variable frame timing, rotation, odd dimensions, non-square pixels and interlacing are handled without manual conversion. The H.264 MP4 download preserves coded frame dimensions and frame rate; variable-rate presentation timestamps are preserved when representable, while nominal CFR may normalize container timestamp rounding. Browser previews may be padded or converted separately. Audio is removed by default. Corrupt, encrypted, unsupported codecs, irreconcilable timestamps or changing coded dimensions can still fail explicitly. Available disk space and processing limits apply. Review every output before sharing; blur is not guaranteed anonymization.
 
 ## Tests
 
@@ -31,7 +31,7 @@ Upload ordinary local videos directly: MP4, AVI, MOV, MKV, WebM, WMV, MPEG, FLV,
 .\.venv\Scripts\python.exe -m pytest -q -rs
 ```
 
-Optional licensed test fixtures: [samples/README.md](samples/README.md). The fixture-dependent tests skip if the local files are unavailable. Raw videos, weights and generated artifacts are not included.
+Acquire the model files before running tests. Optional licensed test fixtures and reproduction commands: [samples/README.md](samples/README.md). Fixture-dependent tests skip if the local files are unavailable. Browser regression is opt-in and requires Node.js, Playwright and Chrome. Raw videos, weights and generated artifacts are not included in the source repository. The course submission includes a processed sample and results report.
 
 ## License
 

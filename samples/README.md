@@ -31,6 +31,7 @@ All three additional photographs are NASA-created works identified as public dom
 From project root, in PowerShell (on a fresh copy without these assets):
 
 ```powershell
+New-Item -ItemType Directory -Force -Path samples/raw | Out-Null
 curl.exe --fail --location --output samples/raw/b03_vr_training.jpg https://upload.wikimedia.org/wikipedia/commons/e/e5/STS-132_Good_Reisman_use_vr_Lab.jpg
 curl.exe --fail --location --output samples/raw/b03_crew_training.jpg https://upload.wikimedia.org/wikipedia/commons/5/55/STS-118_Crew_at_a_training_session.jpg
 curl.exe --fail --location --output samples/raw/b03_back_facing.jpg https://upload.wikimedia.org/wikipedia/commons/e/ec/Mission_Operations_Control_Room_during_Apollo_13.jpg
@@ -41,7 +42,7 @@ Resize each photograph to width 1280 preserving aspect ratio; the cropped fixtur
 
 ## B04 real moving-footage smoke fixture
 
-Source: NASA's SpaceX Crew-1: Astronauts Suit Up for Launch, [Wikimedia Commons source and licensing](https://commons.wikimedia.org/wiki/File:NASA%27s_SpaceX_Crew-1-_Astronauts_Suit_Up_for_Launch_8B404g4vgEE.webm). The Commons page records a reviewed Creative Commons license; consult its exact attribution/license requirements before redistributing. NASA footage is used locally for educational smoke verification; no endorsement implied.
+Source: NASA's SpaceX Crew-1: Astronauts Suit Up for Launch, [Wikimedia Commons source and licensing](https://commons.wikimedia.org/wiki/File:NASA%27s_SpaceX_Crew-1-_Astronauts_Suit_Up_for_Launch_8B404g4vgEE.webm). The Commons page identifies the NASA Kennedy Space Center work (15 November 2020) as public domain in the United States and records a reviewed Creative Commons license. See [NASA media guidelines](https://www.nasa.gov/nasa-brand-center/images-and-media/); no endorsement implied.
 
 - Original WebM: `samples/raw/b04_crew1.webm` (20,861,083 bytes), SHA-256 `aea2db9d286d3415ed426d9c9b152dc26c114345c7ca0b1c6b1c9bfc6b102f03`.
 - Derived clip `samples/raw/b04_crew1_cfr.mp4`: 24–26 seconds of the original footage, explicitly normalized during fixture preparation to 640x360, 12 FPS, 24 frames, H.264/yuv420p, silent. SHA-256 `d00b3cb86116425c6f21b410fa76371364ddcbf174b060113bbaacf0f4bd31c4` on FFmpeg 9.0.1. All 23 consecutive frame pairs differ; this is actual moving footage, not an animated still. Fixture normalization is not part of process_video; it preserves the derived input as-is.
@@ -50,6 +51,7 @@ Source: NASA's SpaceX Crew-1: Astronauts Suit Up for Launch, [Wikimedia Commons 
 Reproduce on the same FFmpeg build (fresh files):
 
 ```powershell
+New-Item -ItemType Directory -Force -Path samples/raw | Out-Null
 curl.exe --fail --location --output samples/raw/b04_crew1.webm https://upload.wikimedia.org/wikipedia/commons/3/3a/NASA%27s_SpaceX_Crew-1-_Astronauts_Suit_Up_for_Launch_8B404g4vgEE.webm
 ffmpeg -v error -n -ss 24 -i samples/raw/b04_crew1.webm -t 2 -vf scale=640:360,fps=12 -an -c:v libx264 -pix_fmt yuv420p -movflags +faststart samples/raw/b04_crew1_cfr.mp4
 Get-FileHash samples/raw/b04_crew1.webm,samples/raw/b04_crew1_cfr.mp4 -Algorithm SHA256
@@ -69,3 +71,6 @@ ffmpeg -v error -n -f lavfi -i color=c=gray:size=640x360:rate=12:duration=1 -an 
 ```
 
 Raw video is stored only under ignored samples/raw/. Annotations fixed before inference in samples/b07_annotations.json. Five comparison screenshots contain licensed originals; private evaluation should omit --comparisons.
+
+## Course submission media
+The submission (not the source repository) includes `samples/processed_sample.mp4`, the processed 12–14 second excerpt from the Crew-1 source, and actual comparison/UI screenshots derived from the same source. Modifications: excerpt selection, 640×360 scaling, 12 FPS fixture preparation, audio removal, privacy-region blurring; comparison screenshots also show reference/prediction rectangles. Credit: NASA Kennedy Space Center, 15 November 2020, [original source and rights](https://commons.wikimedia.org/wiki/File:NASA%27s_SpaceX_Crew-1-_Astronauts_Suit_Up_for_Launch_8B404g4vgEE.webm). Original panels are not anonymized. The processed sample is a demonstration, not a guarantee of anonymity.
