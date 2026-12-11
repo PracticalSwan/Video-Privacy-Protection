@@ -323,12 +323,19 @@ def _audio_bounds(path, info):
     return start, end, rate, int(stream['channels'])
 
 
-def _mux_audio(video, source, destination):
+def _movie_timescale(fps):
+    # MP4 edit-list duration must be expressible at the movie timescale.
+    # Keep at least millisecond resolution when possible, without overflow.
+    scale = math.lcm(1000, fps.numerator)
+    return scale if scale <= 2147483647 else fps.numerator
+
+
+def _mux_audio(video, source, destination, fps):
     command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-xerror', '-nostdin', '-n',
                '-copyts', '-protocol_whitelist', 'file', '-format_whitelist', 'mov,avi,matroska', '-i', str(video),
                '-protocol_whitelist', 'file', '-format_whitelist', 'mov,avi,matroska', '-i', str(source), '-map', '0:v:0', '-map', '1:a:0',
                '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-map_metadata', '-1',
-               '-map_metadata:s:a', '-1', '-map_chapters', '-1', '-movflags', '+faststart', str(destination)]
+               '-map_metadata:s:a', '-1', '-map_chapters', '-1', '-movie_timescale', str(_movie_timescale(fps)), '-movflags', '+faststart', str(destination)]
     result = subprocess.run(command, capture_output=True, timeout=MUX_TIMEOUT)
     if result.returncode or result.stderr.strip():
         raise VideoProcessingError('Audio mux failed: '+result.stderr.decode('utf-8', errors='replace')[-4000:])
@@ -389,7 +396,7 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
                            '-f', 'rawvideo', '-pixel_format', 'bgr24', '-video_size', f'{w}x{h}',
                            '-framerate', str(fps), '-i', 'pipe:0', '-an', '-c:v', 'libx264',
                            '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough',
-                           '-movflags', '+faststart', str(temporary)]
+                           '-movie_timescale', str(_movie_timescale(fps)), '-movflags', '+faststart', str(temporary)]
                 encoder = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=errors)
                 try:
                     with _process_deadline(encoder, ENCODE_TIMEOUT, 'FFmpeg encoding'):
@@ -426,7 +433,7 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
             raise VideoProcessingError('Input video changed during processing; retry with an unchanged file')
         if audio_bounds is not None:
             muxed = Path(directory) / 'with_audio.mp4'
-            _mux_audio(temporary, source, muxed)
+            _mux_audio(temporary, source, muxed, fps)
             temporary = muxed
         output = _probe_video(temporary)
         if any(output[key] != info[key] for key in ('width', 'height', 'fps', 'frames')) or (

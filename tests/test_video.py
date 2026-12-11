@@ -262,10 +262,31 @@ def test_multiple_audio_tracks_rejected_or_removed(tmp_path):
 
 def test_audio_mux_failure_cleanup(source,tmp_path,monkeypatch):
     import processor
-    def fail(video,source,destination):
+    def fail(video,source,destination,fps):
         destination.write_bytes(b'partial');raise VideoProcessingError('Audio mux failed')
     monkeypatch.setattr(processor,'_mux_audio',fail)
     d=Mock();d.detect_people.return_value=[];dest=tmp_path/'mux_failed.mp4'
     with pytest.warns(RuntimeWarning,match='voices'),pytest.raises(VideoProcessingError,match='Audio mux failed'):
         process_video(source,dest,d,1.0,preserve_audio=True)
     assert not dest.exists() and not list(tmp_path.glob('.privacy-*'))
+
+
+def test_movie_timescale_rounding(tmp_path):
+    # Content-dependent H.264 edit-list rounding at 30 FPS: 31 frames.
+    source=tmp_path/'motion.mp4'
+    rng=np.random.default_rng(42)
+    cmd=['ffmpeg','-v','error','-n','-f','rawvideo','-pixel_format','bgr24','-video_size','160x120','-framerate','30','-i','pipe:0','-an','-c:v','libx264','-preset','fast','-crf','18','-pix_fmt','yuv420p','-fps_mode','passthrough','-movie_timescale','3000',str(source)]
+    enc=subprocess.Popen(cmd,stdin=subprocess.PIPE)
+    try:
+        for i in range(31):
+            frame=rng.integers(0,256,(120,160,3),dtype=np.uint8) if i%7==0 else np.full((120,160,3),i%256,np.uint8)
+            enc.stdin.write(frame.tobytes())
+        enc.stdin.close(); assert enc.wait()==0
+    finally:
+        if enc.poll() is None: enc.kill(); enc.wait()
+    d=Mock(); d.detect_people.return_value=[]
+    output=tmp_path/'motion_out.mp4'
+    stats=process_video(source,output,d)
+    assert stats['frames_processed']==31 and stats['fps_fraction']=='30'
+    stream,=probe(output)
+    assert stream['avg_frame_rate']=='30/1' and int(stream['nb_read_frames'])==31
