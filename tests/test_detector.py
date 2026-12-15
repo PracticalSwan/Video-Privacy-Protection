@@ -98,7 +98,7 @@ def test_models_loaded_once_and_thresholds(backend, frame):
     d.detect_faces(frame); d.detect_faces(frame)
     yolo.assert_called_once()
     create.assert_called_once()
-    assert Path(yolo.call_args.args[0]).name == 'yolo11n.pt'
+    assert Path(yolo.call_args.args[0]).name == 'yolo11s.pt'
     assert create.call_args.args[1] == .7
 
 

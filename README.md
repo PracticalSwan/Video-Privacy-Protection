@@ -1,12 +1,12 @@
 # Video Privacy Protection
 
-A local deep-learning application that detects people with YOLO11n, detects faces within person regions with YuNet, and applies adaptive head-to-neck Gaussian blur. Built for CSX4208 Deep Learning. Detection uses resolution-dependent person inference and bounded scale, brightness and augmented-inference retries, with size-adaptive privacy regions and directionally scaled Gaussian blur. Short edge-detection gaps can be recovered from nearby valid masks. Small or occluded faces and missed detections can still expose identity.
+A local deep-learning application that detects people with YOLO11s, detects faces within person regions with YuNet, and applies adaptive head-to-neck Gaussian blur. Originally developed for CSX4208 Deep Learning and continued as an independent project. Detection uses resolution-dependent person inference and bounded scale, brightness and augmented-inference retries, with size-adaptive privacy regions and directionally scaled Gaussian blur. Short edge-detection gaps can be recovered from nearby valid masks. Small or occluded faces and missed detections can still expose identity.
 
 ## Run (Windows)
 
-Extract the submission ZIP. Install [Python 3.11 (64-bit)](https://www.python.org/downloads/) with the Windows Python launcher and [FFmpeg](https://ffmpeg.org/download.html) on PATH (both ffmpeg and ffprobe). For example, FFmpeg can be installed using Windows Package Manager: `winget install --id Gyan.FFmpeg -e`. Reopen the terminal or File Explorer after installation if PATH has changed.
+Clone the source repository and acquire the current model weights (see below). Install [Python 3.11 (64-bit)](https://www.python.org/downloads/) with the Windows Python launcher and [FFmpeg](https://ffmpeg.org/download.html) on PATH (both ffmpeg and ffprobe). For example, FFmpeg can be installed using Windows Package Manager: `winget install --id Gyan.FFmpeg -e`. Reopen the terminal or File Explorer after installation if PATH has changed.
 
-Double-click `Run.cmd`. On the first run, it creates a local virtual environment and installs the pinned dependencies (internet access and several GB of free disk space are needed). The supplied model files are ready to use; no separate model download is needed for the course ZIP. Open http://127.0.0.1:7860 in a browser. A GPU is optional; the verified CUDA PyTorch build also supports CPU inference.
+Double-click `Run.cmd`. On the first run, it creates a local virtual environment and installs the pinned dependencies (internet access and several GB of free disk space are needed). The current source checkout requires the model assets described below. Open http://127.0.0.1:7860 in a browser. A GPU is optional; the verified CUDA PyTorch build also supports CPU inference.
 
 For a GitHub source checkout without weights, obtain them using [models/README.md](models/README.md) first. To set up manually in PowerShell:
 
@@ -28,7 +28,7 @@ Upload ordinary local videos directly: MP4, AVI, MOV, MKV, WebM, WMV, MPEG, FLV,
 .\.venv\Scripts\python.exe -m pytest -q -rs
 ```
 
-The course ZIP includes both weights; acquire them separately only for a source checkout. Optional licensed test fixtures and reproduction commands: [samples/README.md](samples/README.md). Fixture-dependent tests skip if the local files are unavailable. Browser regression is opt-in and requires Node.js, Playwright and Chrome. Raw videos, weights and generated artifacts are not included in the source repository. The course submission includes separate processed one-person and NASA multi-person videos, results report and screenshots.
+Acquire the current YOLO11s and YuNet weights before running tests. The historical course ZIP contains the original YOLO11n and YuNet assets, not YOLO11s. Optional licensed test fixtures and reproduction commands: [samples/README.md](samples/README.md). Fixture-dependent tests skip if the local files are unavailable. Browser regression is opt-in and requires Node.js, Playwright and Chrome. Raw videos, weights and generated artifacts are not included in the source repository. The course submission includes separate processed one-person and NASA multi-person videos, results report and screenshots.
 
 ## License
 

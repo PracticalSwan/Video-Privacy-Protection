@@ -73,7 +73,7 @@ class Detector:
         self.device = ('cuda' if torch.cuda.is_available() else 'cpu') if self._auto else device
         if self.device == 'cuda' and not torch.cuda.is_available():
             raise DetectionError('CUDA requested but unavailable; use device=cpu or auto')
-        person_path = MODEL_DIR / 'yolo11n.pt'
+        person_path = MODEL_DIR / 'yolo11s.pt'
         face_path = MODEL_DIR / 'face_detection_yunet_2023mar.onnx'
         for path in (person_path, face_path):
             if not path.is_file() or path.stat().st_size == 0:

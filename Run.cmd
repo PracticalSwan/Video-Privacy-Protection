@@ -5,7 +5,7 @@ where ffmpeg.exe >nul 2>&1
 if errorlevel 1 goto :ffmpeg
 where ffprobe.exe >nul 2>&1
 if errorlevel 1 goto :ffmpeg
-if not exist "models\yolo11n.pt" goto :models
+if not exist "models\yolo11s.pt" goto :models
 if not exist "models\face_detection_yunet_2023mar.onnx" goto :models
 if not exist ".venv\Scripts\python.exe" (
     py -3.11 -m venv .venv
