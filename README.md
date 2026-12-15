@@ -1,6 +1,6 @@
 # Video Privacy Protection
 
-A local deep-learning application that detects people with YOLO11s, detects faces within person regions with YuNet, and applies adaptive head-to-neck Gaussian blur. Originally developed for CSX4208 Deep Learning and continued as an independent project. Detection uses resolution-dependent person inference and bounded scale, brightness and augmented-inference retries, with size-adaptive privacy regions and directionally scaled Gaussian blur. Short edge-detection gaps can be recovered from nearby valid masks. Small or occluded faces and missed detections can still expose identity.
+A local video privacy application using YOLO11s and YuNet. It detects faces across the entire frame and inside padded person regions, merges duplicate observations, and applies adaptive Gaussian blur only around detected faces. People without detected faces do not automatically receive masks. Processing is local; small, occluded or missed faces can still expose identity. Review every output before sharing.
 
 ## Run (Windows)
 

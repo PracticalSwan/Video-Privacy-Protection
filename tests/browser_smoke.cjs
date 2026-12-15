@@ -51,11 +51,11 @@ async function run() {
   console.log('Missing input rejected');
   await choose(source);await process();assert.match(await status.inputValue(),/^Complete/);
   assert.match(await stats.inputValue(),/Frames processed: 24/);assert.match(await stats.inputValue(),new RegExp('Device: '+device));
-  // A real multi-person clip must exercise face detection and upper-person fallback.
+  // A real multi-person clip must exercise independent face detection.
   const counts=await stats.inputValue();
   assert.ok(Number(counts.match(/Person detections: (\d+)/)[1])>24,'No multiple-person detection evidence');
   assert.ok(Number(counts.match(/Face regions: (\d+)/)[1])>0,'No face-derived regions');
-  assert.ok(Number(counts.match(/Fallback regions: (\d+)/)[1])>0,'No fallback regions');
+  assert.ok(!counts.includes('Fallback regions:'),'Obsolete fallback statistic');
   const before=await checkVideo('original'),after=await checkVideo('processed');
   assert.deepEqual(before,{width:640,height:360,duration:2});assert.deepEqual(after,before);
   const [file]=await Promise.all([page.waitForEvent('download',{timeout:30000}),download.click()]);

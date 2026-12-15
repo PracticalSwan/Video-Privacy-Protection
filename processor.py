@@ -8,7 +8,6 @@ import time
 import threading
 import warnings
 from contextlib import contextmanager
-from collections import deque
 from fractions import Fraction
 from numbers import Real
 from pathlib import Path
@@ -19,8 +18,6 @@ import numpy as np
 Bounds = tuple[int, int, int, int]
 Region = tuple[Bounds, str]
 
-FACE_UPPER_FRACTION = .60
-FALLBACK_FRACTION = .30
 MIN_INTENSITY = .5
 MAX_INTENSITY = 3.0
 MAX_KERNEL = 255
@@ -44,162 +41,84 @@ def _clip(bounds, w: int, h: int) -> Bounds | None:
     return math.floor(x1), math.floor(y1), math.ceil(x2), math.ceil(y2)
 
 
-def estimate_regions(frame: np.ndarray, detector) -> list[Region]:
-    """Estimate face-expanded or fallback regions in full-frame coordinates.
-
-    Retain all plausible upper-person faces, including large cropped faces.
-    A valid empty face result triggers fallback; inference errors propagate.
-    Coordinates are half-open. Margins may extend beyond the person box but
-    never the frame. One fallback per person lacking an accepted face.
-    """
-    return _estimate_with_counts(frame, detector)[0]
+# Pad person crops to recover faces clipped by a tight person detection.
+FULL_FRAME_FACE_SIZE = 1280
+PERSON_ROI_PADDING = .15
+FACE_NMS_IOU = .50
+FACE_MARGIN = .10
 
 
-def _estimate_with_counts(frame, detector):
+def _face_iou(a, b):
+    intersection = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+    union = (a[2]-a[0])*(a[3]-a[1]) + (b[2]-b[0])*(b[3]-b[1]) - intersection
+    return intersection / union
+
+
+def _face_observations(frame, detector):
+    """Collect validated global face boxes independently of person detection."""
     w, h = _frame_size(frame)
-    regions = []
     people = detector.detect_people(frame)
-    face_count = 0
+    candidates = []
+    crops = [(0, 0, w, h)]
     for person in people:
         bounds = _clip(person[:4], w, h)
         if bounds is None:
             continue
-        px1, py1, px2, py2 = bounds
-        pw, ph = px2 - px1, py2 - py1
-        roi = frame[py1:py2, px1:px2]
-        accepted = []
-        faces = detector.detect_faces(roi)
-        face_count += len(faces)
-        for face in faces:
-            fb = _clip(face[:4], pw, ph)
-            if fb is None:
-                continue
-            fx1, fy1, fx2, fy2 = fb
-            fw, fh = fx2 - fx1, fy2 - fy1
-            # A close-up can fill the lower part of a cropped person box.
-            # Reject small torso detections, not large faces starting near the top.
-            close_face = fy1 <= .35 * ph and fh >= .40 * ph
-            if (fy1 + fy2) / 2 > FACE_UPPER_FRACTION * ph and not close_face:
-                continue
-            # Preserve conservative margins on small, uncertain boxes; taper
-            # smoothly for larger faces instead of changing abruptly at a size cutoff.
-            uncertainty = max(0., min(1., (240 - fh) / 60))
-            side = (.18 + .07 * uncertainty) * fw
-            top, bottom = .40 * fh, (.45 + .10 * uncertainty) * fh
-            if py2 >= .98 * h and fh >= .50 * ph:
-                bottom = max(bottom, .55 * fh)
-            if fw / fh <= .67:
-                side = max(side, (.50 + .35 * uncertainty) * fh)
-            if fy1 == 0 and py1 > 0:
-                top = max(top, (.65 + .25 * uncertainty) * fh)
-                side = max(side, (.35 + .55 * uncertainty) * fh)
-            if (fx1 == 0 and px1 > 0) or (fx2 == pw and px2 < w):
-                side = max(side, (.35 + .15 * uncertainty) * fh)
-            # A raised chin can make the face box short relative to the neck
-            # when the upper-body crop continues to the bottom of the image.
-            if py2 >= .98 * h and pw >= .8 * ph and fy2 <= .55 * ph and fh >= .30 * ph:
-                bottom = max(bottom, min(1.20 * fh, .40 * pw))
-                side = max(side, .33 * fw)
-            expanded = _clip((px1 + fx1 - side, py1 + fy1 - top,
-                              px1 + fx2 + side, py1 + fy2 + bottom), w, h)
-            if expanded is not None:
-                accepted.append((expanded, 'face'))
-        if accepted:
-            regions.extend(accepted)
-        else:
-            # A tight top/bottom crop can contain mostly head and neck; the
-            # usual 30% estimate is unsafe in this case. Wider, bent-person
-            # boxes likewise need a deeper upper-region estimate.
-            depth = FALLBACK_FRACTION * ph
-            upper = py1
-            if py1 <= .025 * h and py2 >= .95 * h and ph >= .8 * h and pw >= .25 * w and pw / ph >= .6:
-                depth = max(depth, min(ph, 1.5 * pw))
-            elif py2 >= .995 * h and pw / ph >= .75 and px1 > 0 and px2 < w:
-                # Bottom-cropped upper bodies: depth must scale with shoulder
-                # width, not only the visible (possibly truncated) body height.
-                depth = max(depth, min(ph, 1.05 * pw))
-                upper = max(0, py1 - math.ceil(.10 * pw))
-                if pw / ph >= 1.0:
-                    inset = math.floor(.10 * pw)
-                    px1, px2 = px1 + inset, px2 - inset
-            elif (px1 <= .005 * w or px2 >= .995 * w) and py2 >= .95 * h:
-                # Side-cropped upper bodies can lack the usual full-body
-                # proportions. Bound depth by both visible width and height.
-                if pw / ph < .35 and ph >= .50 * h and py1 >= .20 * h:
-                    # A narrow visible sliver is not a reliable measure of
-                    # head width. Use the visible body height instead.
-                    depth = max(depth, .52 * ph)
-                elif pw / ph < .60:
-                    depth = max(depth, min(.50 * ph, .90 * pw))
-                    if ph >= .85 * h and pw >= .20 * w and py1 < .20 * h:
-                        depth = max(depth, .68 * ph)
-                elif (.60 <= pw / ph < 1.0 and pw >= .25 * w and ph >= .75 * h
-                      or pw / ph >= 1.0 and pw >= .40 * w and ph <= .75 * h):
-                    # Upright side crops and tightly framed upper bodies need
-                    # more depth; wide bent figures retain the smaller mask.
-                    depth = max(depth, min(.85 * ph, max(.75 * ph, .95 * pw)))
-                    if pw / ph >= 1.0 and py1 >= .30 * h:
-                        depth = max(depth, .95 * ph)
-                elif pw / ph >= .8:
-                    depth = max(depth, .45 * ph)
-            elif pw / ph >= .8:
-                depth = max(depth, .45 * ph)
-            regions.append(((px1, upper, px2, min(py2, py1 + max(1, math.ceil(depth)))), 'fallback'))
-    return regions, len(people), face_count
+        x, y, X, Y = bounds
+        dx, dy = PERSON_ROI_PADDING*(X-x), PERSON_ROI_PADDING*(Y-y)
+        crop = _clip((x-dx, y-dy, X+dx, Y+dy), w, h)
+        if crop not in crops:
+            crops.append(crop)
+    for i, (x, y, X, Y) in enumerate(crops):
+        image = frame[y:Y, x:X]
+        cw, ch = X-x, Y-y
+        # Bound the independent full-frame pass; retain native crop detail.
+        if i == 0 and max(cw, ch) > FULL_FRAME_FACE_SIZE:
+            scale = FULL_FRAME_FACE_SIZE / max(cw, ch)
+            image = cv2.resize(image, (max(1,round(cw*scale)), max(1,round(ch*scale))),
+                               interpolation=cv2.INTER_AREA)
+        ih, iw = image.shape[:2]
+        for face in detector.detect_faces(image):
+            score = float(face[4])
+            a,b,c,d = face[:4]
+            box = _clip((a*cw/iw,b*ch/ih,c*cw/iw,d*ch/ih), cw, ch)
+            if box is not None and math.isfinite(score) and 0 < score <= 1:
+                a, b, c, d = box
+                candidates.append((a+x, b+y, c+x, d+y, score))
+    # Confidence-ranked NMS operates on raw face boxes, not expanded masks.
+    # Deterministic tie-breaking; nearby faces with low overlap stay distinct.
+    kept = []
+    for face in sorted(candidates, key=lambda b: (-b[4], b[:4])):
+        if not any(_face_iou(face, other) >= FACE_NMS_IOU for other in kept):
+            kept.append(face)
+    return kept, len(people)
+
+
+def estimate_regions(frame: np.ndarray, detector) -> list[Region]:
+    """Return face-derived regions only; a valid miss never creates a mask."""
+    return _estimate_with_counts(frame, detector)[0]
+
+
+def _estimate_with_counts(frame, detector):
+    faces, people = _face_observations(frame, detector)
+    return _regions_from_faces(frame, faces), people, len(faces)
+
+
+def _regions_from_faces(frame, faces):
+    w, h = _frame_size(frame)
+    regions = []
+    for x, y, X, Y, _ in faces:
+        dx, dy = FACE_MARGIN*(X-x), FACE_MARGIN*(Y-y)
+        region = _clip((x-dx, y-dy, X+dx, Y+dy), w, h)
+        regions.append((region, 'face'))
+    return regions
 
 
 def _privacy_frames(frames, detector):
-    """Yield sequential frames with a bounded, non-tracking edge-mask filter.
-
-    Direct detections are never changed. For a wholly missed frame, reuse
-    a narrow side-edge mask from at most three frames / 150 ms away, only
-    when the scene and the corresponding patch are visually similar.
-    Recovered masks cannot themselves serve as evidence for later frames.
-    """
-    radius = 3
-    history, pending = deque(maxlen=radius), deque()
-
-    def difference(a, b, size):
-        a = cv2.resize(a, size, interpolation=cv2.INTER_AREA)
-        b = cv2.resize(b, size, interpolation=cv2.INTER_AREA)
-        return sum(cv2.mean(cv2.absdiff(a, b))[:3]) / 3
-
-    def emit():
-        item = pending.popleft()
-        stamp, frame, regions, people, faces = item
-        recovered = []
-        if not regions:
-            w, h = _frame_size(frame)
-            neighbors = sorted([*reversed(history), *pending],
-                               key=lambda other: abs(other[0] - stamp))
-            for other_stamp, other_frame, other_regions, _, _ in neighbors:
-                if abs(other_stamp - stamp) > Fraction(3, 20):
-                    break
-                if not other_regions or other_frame.shape != frame.shape:
-                    continue
-                edge = [b for b, _ in other_regions
-                        if (b[0] <= .01*w or b[2] >= .99*w)
-                        and b[2]-b[0] <= .25*w and b[3]-b[1] >= .10*h]
-                if not edge or difference(frame, other_frame, (96, 54)) > 12:
-                    continue
-                for x, y, X, Y in edge:
-                    patch = frame[y:Y, x:X]
-                    if patch[::4, ::4].std(axis=(0, 1)).max() < 3:
-                        continue
-                    if difference(patch, other_frame[y:Y, x:X], (32, 32)) <= 20:
-                        recovered.append(((x,y,X,Y), 'fallback'))
-                if recovered:
-                    break
-        history.append(item)
-        return stamp, frame, regions or recovered, people, faces
-
+    """Yield each original timestamp and current-frame face masks in order."""
     for stamp, frame in frames:
         regions, people, faces = _estimate_with_counts(frame, detector)
-        pending.append((stamp, frame, regions, people, faces))
-        if len(pending) > radius:
-            yield emit()
-    while pending:
-        yield emit()
+        yield stamp, frame, regions, people, faces
 
 
 def _kernel(w: int, h: int, intensity: float) -> int:
@@ -223,7 +142,7 @@ def blur_regions(frame: np.ndarray, regions: list[Region], intensity: float = 1.
         raise ValueError(f'Blur intensity must be between {MIN_INTENSITY} and {MAX_INTENSITY}')
     boxes = set()
     for bounds, method in regions:
-        if method not in ('face', 'fallback'):
+        if method != 'face':
             raise ValueError(f'Unknown privacy-region method: {method}')
         clipped = _clip(bounds, w, h)
         if clipped is not None:
@@ -494,7 +413,7 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
     w, h, total = info['width'], info['height'], info['frames']
     fps = info['fps']
     stats = {'frames_processed': 0, 'person_detections': 0, 'face_detections': 0,
-             'face_regions': 0, 'fallback_regions': 0, 'width': w, 'height': h,
+             'face_regions': 0, 'width': w, 'height': h,
              'fps': float(fps), 'fps_fraction': str(fps), 'audio_preserved': False}
     with tempfile.TemporaryDirectory(prefix='.privacy-', dir=destination.parent) as directory:
         temporary = Path(directory) / 'video.mp4'
@@ -529,7 +448,6 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
                             stats['person_detections'] += people
                             stats['face_detections'] += faces
                             stats['face_regions'] += sum(method == 'face' for _, method in regions)
-                            stats['fallback_regions'] += sum(method == 'fallback' for _, method in regions)
                             if progress is not None:
                                 progress(stats['frames_processed'], total)
                         if stats['frames_processed'] != total:
@@ -672,7 +590,7 @@ def _process_compatible(source,destination,detector,intensity,preserve_audio,pro
     info=_probe_media(source);w,h,total=info['width'],info['height'],info['frames']
     scale=_timing_scale(info);base=Fraction(1,scale)
     pix_fmt='yuv444p' if w%2 or h%2 else 'yuv420p'
-    stats=dict(frames_processed=0,person_detections=0,face_detections=0,face_regions=0,fallback_regions=0,
+    stats=dict(frames_processed=0,person_detections=0,face_detections=0,face_regions=0,
                width=w,height=h,fps=float(info['fps']),fps_fraction=str(info['fps']),audio_preserved=False,
                timing='source timestamps',pixel_format=pix_fmt,video_index=info['index'],
                inferred_timestamps=info['inferred_timestamps'])
@@ -727,7 +645,7 @@ def _process_compatible(source,destination,detector,intensity,preserve_audio,pro
                         encoded.pts=int(stamp*scale);encoded.time_base=base
                         mux(stream.encode(encoded))
                         stats['frames_processed']+=1;stats['person_detections']+=people;stats['face_detections']+=faces
-                        stats['face_regions']+=sum(m=='face' for _,m in regions);stats['fallback_regions']+=sum(m=='fallback' for _,m in regions)
+                        stats['face_regions']+=sum(m=='face' for _,m in regions)
                         if progress is not None:progress(i+1,total)
                         if time.perf_counter()-started>ENCODE_TIMEOUT:raise VideoProcessingError('Video processing timed out')
                     if decoder.stdout.read(1):raise VideoProcessingError('Unexpected extra decoded frames')

@@ -20,50 +20,40 @@ def stub(people, faces):
     return detector
 
 
-def test_offset_expansion(frame):
-    d = stub([(20, 10, 100, 90, .9)], [[(16, 10, 36, 30, .95)]])
-    assert estimate_regions(frame, d) == [((31, 12, 61, 51), 'face')]
-    np.testing.assert_array_equal(d.detect_faces.call_args.args[0], frame[10:90, 20:100])
+def test_padded_crop_global_coordinates_and_dedup(frame):
+    d = stub([(20, 20, 80, 80, .9), (25, 20, 85, 80, .8)],
+             [[(30, 30, 50, 50, .80), (46, 30, 66, 50, .88)],
+              [(19, 19, 39, 39, .95)], [(14, 19, 34, 39, .90)]])
+    from processor import _face_observations
+    faces, people = _face_observations(frame, d)
+    assert people == 2
+    assert faces == [(30, 30, 50, 50, .95), (46, 30, 66, 50, .88)]
+    np.testing.assert_array_equal(d.detect_faces.call_args_list[1].args[0], frame[11:89, 11:89])
 
 
-def test_clip_expansion_at_frame_edges(frame):
-    d = stub([(-10, -5, 40, 60, .9)], [[(0, 0, 20, 20, .9)]])
-    assert estimate_regions(frame, d) == [((0, 0, 25, 31), 'face')]
-
-
-def test_multiple_people_fallback_and_rejected_lower_face(frame):
-    d = stub([(0, 0, 40, 80, .9), (60, 10, 120, 100, .9)], [[(4, 60, 14, 75, .9)], []])
-    assert estimate_regions(frame, d) == [((0, 0, 40, 24), 'fallback'), ((60, 10, 120, 78), 'fallback')]
-
-
-def test_multiple_upper_faces_not_discarded(frame):
-    d = stub([(0, 0, 100, 100, .9)], [[(10, 10, 30, 30, .9), (60, 10, 80, 30, .8)]])
-    assert estimate_regions(frame, d) == [((5, 2, 35, 41), 'face'), ((55, 2, 85, 41), 'face')]
+def test_clipped_and_invalid_faces(frame):
+    d = stub([], [[(-10, -5, 20, 20, .9), (10,10,10,20,.9),
+                   (119,99,125,105,.8), (0,0,5,5,float('nan')),
+                   (0,0,5,5,1.5), (float('inf'),0,5,5,.9)]])
+    assert estimate_regions(frame, d) == [((0,0,22,22),'face'), ((118,98,120,100),'face')]
 
 
 def test_empty_and_degenerate_people(frame):
-    d = stub([(10, 10, 10, 20, .9), (130, 0, 140, 20, .9)], [])
-    assert estimate_regions(frame, d) == []
-    d.detect_faces.assert_not_called()
-    d = stub([], [])
-    assert estimate_regions(frame, d) == []
-    d.detect_faces.assert_not_called()
-
-
-def test_tiny_roi_and_invalid_face(frame):
-    d = stub([(119, 99, 120, 100, .9)], [[(0, 0, 0, 1, .9)]])
-    assert estimate_regions(frame, d) == [((119, 99, 120, 100), 'fallback')]
+    d = stub([(10,10,10,20,.9),(130,0,140,20,.9)], [[]])
+    assert estimate_regions(frame,d) == []
+    d.detect_faces.assert_called_once()
 
 
 def test_detector_error_propagates(frame):
-    d = stub([(0, 0, 40, 80, .9)], DetectionError('inference failed'))
-    with pytest.raises(DetectionError):
-        estimate_regions(frame, d)
+    for responses in [DetectionError('inference failed'), [[], DetectionError('ROI failed')]]:
+        d = stub([(0,0,40,80,.9)], responses)
+        with pytest.raises(DetectionError):
+            estimate_regions(frame,d)
 
 
 def test_exterior_unchanged_and_input_immutable(frame):
     original = frame.copy()
-    regions = [((10, 15, 50, 60), 'face'), ((40, 40, 70, 70), 'fallback')]
+    regions = [((10, 15, 50, 60), 'face'), ((40, 40, 70, 70), 'face')]
     result = blur_regions(frame, regions, 1.0)
     mask = np.zeros(frame.shape[:2], bool)
     mask[15:60, 10:50] = True
@@ -82,7 +72,7 @@ def test_empty_regions_copy(frame):
 
 
 def test_tiny_average_and_clipping(frame):
-    result = blur_regions(frame, [((-2, 0, 2, 8), 'fallback')], 1.0)
+    result = blur_regions(frame, [((-2, 0, 2, 8), 'face')], 1.0)
     expected = np.rint(frame[:8, :2].mean(axis=(0, 1))).astype(np.uint8)
     assert np.all(result[:8, :2] == expected)
     np.testing.assert_array_equal(result[:, 2:], frame[:, 2:])
@@ -110,24 +100,9 @@ def test_invalid_frames(bad):
         blur_regions(bad, [], 1.0)
 
 
-def test_narrow_profile_extra_horizontal_margin(frame):
-    d = stub([(0, 0, 120, 100, .9)], [[(50, 20, 62, 40, .9)]])
-    assert estimate_regions(frame, d) == [((33, 12, 79, 51), 'face')]
-
-
-def test_internal_roi_top_clipping_recovers_visible_scalp(frame):
-    d = stub([(30, 30, 100, 100, .9)], [[(20, 0, 40, 20, .9)]])
-    assert estimate_regions(frame, d) == [((32, 12, 88, 61), 'face')]
-
-
-def test_internal_roi_side_clipping_increases_horizontal_margin(frame):
-    d = stub([(20, 10, 60, 90, .9)], [[(20, 10, 40, 30, .9)]])
-    assert estimate_regions(frame, d) == [((30, 12, 70, 51), 'face')]
-
-
 def test_duplicate_and_disjoint_regions(frame):
     a = ((0, 0, 30, 30), 'face')
-    b = ((80, 60, 120, 100), 'fallback')
+    b = ((80, 60, 120, 100), 'face')
     out = blur_regions(frame, [a, b, a], 1.0)
     np.testing.assert_array_equal(out, blur_regions(frame, [a, b], 1.0))
     np.testing.assert_array_equal(out[30:60], frame[30:60])
@@ -156,10 +131,10 @@ def real_detector():
     return Detector('auto')
 
 
-@pytest.mark.parametrize('name,expected_face,expected_fallback', [
-    ('frontal', 4, 0), ('cropped', 4, 0), ('vr_training', 2, 0),
-    ('crew_training', 1, 0), ('back_facing', 0, 1), ('blank', 0, 0)])
-def test_actual_frames(name, expected_face, expected_fallback, real_detector):
+@pytest.mark.parametrize('name,expected_face', [
+    ('frontal',4), ('cropped',4), ('vr_training',2),
+    ('crew_training',1), ('back_facing',0), ('blank',0)])
+def test_actual_frames(name, expected_face, real_detector):
     import hashlib
     from pathlib import Path
     import cv2
@@ -185,8 +160,8 @@ def test_actual_frames(name, expected_face, expected_fallback, real_detector):
             frame = frame[110:810, 100:1200]
     regions = estimate_regions(frame, real_detector)
     assert sum(m == 'face' for _, m in regions) >= expected_face
-    assert sum(m == 'fallback' for _, m in regions) >= expected_fallback
-    if name == 'blank':
+    assert all(m == 'face' for _, m in regions)
+    if name in ('blank', 'back_facing'):
         assert regions == []
     mask = np.zeros(frame.shape[:2], bool)
     for (x1, y1, x2, y2), method in regions:
@@ -199,128 +174,12 @@ def test_actual_frames(name, expected_face, expected_fallback, real_detector):
         assert np.any(out[mask] != frame[mask])
 
 
-def test_closeup_fallback_extends_past_top_third():
-    frame=np.zeros((360,640,3),np.uint8)
-    d=stub([(1,5,325,356,.9)], [[]])
-    assert estimate_regions(frame,d)==[((1,5,325,356),'fallback')]
-
-
-def test_bent_fallback_covers_lower_head():
-    frame=np.zeros((360,640,3),np.uint8)
-    d=stub([(392,119,640,354,.9)], [[]])
-    assert estimate_regions(frame,d)==[((392,119,640,225),'fallback')]
-
-
-def test_large_closeup_face_below_center_cutoff():
-    frame = np.zeros((1080, 1920, 3), np.uint8)
-    d = stub([(494,423,1291,1080,.91)], [[(207,150,657,657,.85)]])
-    regions = estimate_regions(frame, d)
-    assert len(regions) == 1 and regions[0][1] == 'face'
-    x1,y1,x2,y2 = regions[0][0]
-    assert x1 <= 701 and y1 <= 573 and x2 >= 1151 and y2 == 1080
-
-
-def test_bottom_cropped_rear_head_and_neck_fallback():
-    frame = np.zeros((1080, 1920, 3), np.uint8)
-    d = stub([(603,588,1007,1080,.88)], [[]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'fallback' and x2 == 1007 and y2 >= 965
-
-
-def test_large_profile_padding_is_bounded():
-    frame = np.zeros((1080,1920,3),np.uint8)
-    d = stub([(0,0,1000,1000,.9)], [[(500,200,680,500,.9)]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'face' and x2-x1 <= 480 and x1 <= 500 and x2 >= 680
-
-
 def test_large_blur_reduces_low_frequency_facial_detail():
     # A broad stripe is deliberately larger than the old capped kernel's sigma.
     frame = np.zeros((900,900,3),np.uint8)
     frame[:,400:500] = 255
     out = blur_regions(frame,[((0,0,900,900),'face')])
     assert out[450,450,0] < 120
-
-
-def test_small_face_preserves_conservative_neck_margin(frame):
-    d = stub([(20,10,100,90,.9)], [[(16,10,36,30,.95)]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'face' and x1 <= 31 and x2 >= 61 and y2 >= 51
-
-
-def test_tight_upper_body_face_keeps_neck_coverage():
-    frame = np.zeros((1080,1920,3),np.uint8)
-    d = stub([(589,556,1221,1080,.91)], [[(209,101,431,385,.94)]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'face' and y2 == 1080
-
-
-def test_tall_side_cropped_person_covers_visible_neck():
-    frame = np.zeros((1080,1920,3),np.uint8)
-    d = stub([(1479,163,1920,1078,.87)],[[]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'fallback' and x2 == 1920 and 535 <= y2 <= 575
-
-
-@pytest.mark.parametrize('box', [(1480,160,1919,1078,.9),(1,160,440,1078,.9)])
-def test_near_side_boundary_uses_crop_fallback(box):
-    frame = np.zeros((1080,1920,3),np.uint8)
-    d = stub([box],[[]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'fallback' and y2 >= 530
-    assert (x1,x2) == (box[0],box[2])
-
-
-def test_wide_side_crop_fallback_covers_lower_face():
-    frame = np.zeros((1080,1920,3),np.uint8)
-    d = stub([(1282,118,1919,1070,.89)],[[]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'fallback' and y2 >= 680 and y2 < 850
-    assert x2 >= 1919
-
-
-def test_rear_head_fallback_expands_above_clipped_person_box():
-    frame = np.zeros((1080,1920,3),np.uint8)
-    d = stub([(603,588,1007,1080,.89)],[[]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'fallback' and y1 <= 550 and y2 >= 1000
-
-
-def test_raised_chin_neck_and_side_coverage():
-    frame = np.zeros((1080,1920,3),np.uint8)
-    d = stub([(571,575,1216,1080,.87)],[[(229,57,412,265,.79)]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'face' and x1 <= 770 and x2 >= 1040 and y2 == 1080
-
-
-def test_wide_bent_figure_does_not_get_deep_side_crop_mask():
-    frame = np.zeros((360,640,3),np.uint8)
-    d = stub([(317,38,640,355,.75)],[[]])
-    assert estimate_regions(frame,d) == [((317,38,640,181),'fallback')]
-
-
-@pytest.mark.parametrize('person,minimum_bottom', [
-    ((1740,350,1920,1078,.34), 720),
-    ((0,350,180,1078,.34), 720),
-    ((1535,96,1919,1058,.54), 595),
-    ((1418,89,1919,1071,.90), 750),
-    ((1282,118,1919,1070,.89), 830),
-])
-def test_partial_side_crop_neck_depth_uses_visible_height(person,minimum_bottom):
-    frame = np.zeros((1080,1920,3),np.uint8)
-    d = stub([person],[[]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'fallback'
-    assert (x1,x2) == (person[0],person[2])
-    assert minimum_bottom <= y2 <= person[3]
-
-
-def test_wide_tight_side_crop_neck_reaches_lower_boundary():
-    frame = np.zeros((1080,1920,3),np.uint8)
-    d = stub([(1056,394,1918,1068,.69)],[[]])
-    (x1,y1,x2,y2), method = estimate_regions(frame,d)[0]
-    assert method == 'fallback' and (x1,x2) == (1056,1918)
-    assert 1020 <= y2 <= 1068
 
 
 @pytest.mark.parametrize('transpose', [False, True])
@@ -330,7 +189,7 @@ def test_narrow_blur_obscures_detail_along_long_axis(transpose):
     if transpose:
         frame = frame.transpose(1,0,2).copy()
     region = (10,10,90,410) if not transpose else (10,10,410,90)
-    out = blur_regions(frame,[(region,'fallback')])
+    out = blur_regions(frame,[(region,'face')])
     point = (210,50) if not transpose else (50,210)
     assert out[point][0] < 120
     mask = np.zeros(frame.shape[:2],bool)
@@ -339,33 +198,33 @@ def test_narrow_blur_obscures_detail_along_long_axis(transpose):
     np.testing.assert_array_equal(out[~mask], frame[~mask])
 
 
-def test_edge_mask_filter_rejects_scene_changes_and_large_time_gaps():
+def test_no_temporal_recovery_before_b14(frame):
     from fractions import Fraction
     from processor import _privacy_frames
-    a = np.random.default_rng(21).integers(0, 100, (120,160,3), dtype=np.uint8)
-    b = 255-a
-    d = stub([], [[]])
-    d.detect_people.side_effect = [[(0,10,30,110,.9)], [], [], []]
-    frames = [(Fraction(0),a), (Fraction(1,30),b), (Fraction(1,15),np.zeros_like(a)),
-              (Fraction(1),a)]
-    result = list(_privacy_frames(frames,d))
-    assert [r[2] for r in result] == [[((0,10,30,40),'fallback')],[],[],[]]
-    assert [r[0] for r in result] == [t for t,_ in frames]
+    d = stub([], [[(0,10,20,40,.9)], [], []])
+    stamps = [Fraction(0), Fraction(1,30), Fraction(1)]
+    result = list(_privacy_frames(((t,frame) for t in stamps),d))
+    assert [x[0] for x in result] == stamps
+    assert [len(x[2]) for x in result] == [1,0,0]
 
 
-def test_edge_mask_filter_never_replaces_direct_regions_or_recovers_interior():
-    from fractions import Fraction
-    from processor import _privacy_frames
-    a = np.random.default_rng(22).integers(0, 255, (120,160,3), dtype=np.uint8)
-    d = stub([], [[],[],[]])
-    d.detect_people.side_effect = [[(50,10,80,110,.9)], [], [(0,10,30,110,.9)],
-                                   [(60,10,100,110,.9)], []]
-    result = list(_privacy_frames(((Fraction(i,30),a) for i in range(5)),d))
-    assert [r[2] for r in result] == [
-        [((50,10,80,40),'fallback')], [((0,10,30,40),'fallback')],
-        [((0,10,30,40),'fallback')], [((60,10,100,40),'fallback')],
-        [((0,10,30,40),'fallback')]]
-    d = stub([], [[]])
-    d.detect_people.side_effect = [[(50,10,80,110,.9)], [], []]
-    assert [r[2] for r in _privacy_frames(((Fraction(i,30),a) for i in range(3)),d)] == [
-        [((50,10,80,40),'fallback')], [], []]
+def test_independent_face_when_person_detector_misses(frame):
+    d = stub([], [[(20, 25, 40, 45, .95)]])
+    regions = estimate_regions(frame, d)
+    assert len(regions) == 1 and regions[0][1] == 'face'
+    x,y,X,Y = regions[0][0]
+    assert x <= 20 and y <= 25 and X >= 40 and Y >= 45
+    d.detect_faces.assert_called_once()
+
+
+def test_person_without_face_creates_no_region(frame):
+    d = stub([(20, 10, 100, 90, .9)], [[], []])
+    assert estimate_regions(frame, d) == []
+
+def test_full_frame_scaled_coordinates():
+    from processor import _face_observations
+    frame = np.zeros((1080,1920,3), np.uint8)
+    d = stub([], [[(10,20,30,40,.9)]])
+    faces, _ = _face_observations(frame,d)
+    assert d.detect_faces.call_args.args[0].shape == (720,1280,3)
+    assert faces == [(15,30,45,60,.9)]

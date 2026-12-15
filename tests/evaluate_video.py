@@ -1,10 +1,9 @@
-"""Opt-in local evaluation; reference boxes must be marked before inference."""
+"""Historical rectangle evaluation; reference boxes must be marked before inference. Not the active face-polygon protocol."""
 import argparse
 import hashlib
 import json
 import sys
 from pathlib import Path
-from fractions import Fraction
 
 import cv2
 import numpy as np
@@ -12,7 +11,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from detector import Detector
-from processor import estimate_regions, blur_regions, process_video, _probe_video, _privacy_frames
+from processor import _face_observations, _regions_from_faces, blur_regions, process_video, _probe_video
 
 MISS_THRESHOLD = .90
 
@@ -45,26 +44,6 @@ def aggregate(records):
     def ratio(n,d): return total[n]/total[d] if total[d] else None
     return dict(total, coverage=ratio('covered_pixels','target_pixels'),
                 miss_rate=ratio('misses','targets'), excess=ratio('excess_pixels','mask_pixels'))
-
-
-class RecordFaces:
-    """Capture the same detector calls for the face-only comparison."""
-    def __init__(self, detector):
-        self.detector=detector
-        self.people=[]
-        self.faces=[]
-        self.index=0
-    def detect_people(self, frame):
-        self.faces=[]
-        self.index=0
-        self.people=self.detector.detect_people(frame)
-        return self.people
-    def detect_faces(self, roi):
-        px,py,*_=self.people[self.index];self.index+=1
-        faces=self.detector.detect_faces(roi)
-        self.faces.extend((px+x1,py+y1,px+x2,py+y2) for x1,y1,x2,y2,_ in faces)
-        return faces
-
 
 
 def file_hash(path):
@@ -134,31 +113,25 @@ def main():
         chosen={int(k):v for k,v in clip['frames'].items()}
         if not chosen or min(chosen)<0 or max(chosen)>=info['frames']:raise ValueError('Invalid sampled frame indices')
         c=cv2.VideoCapture(str(source));rows=[];records=[];i=0
-        record=RecordFaces(detector);face_samples={}
-        def decoded_frames():
-            index=0
+        try:
             while True:
                 ok,frame=c.read()
                 if not ok:break
-                yield Fraction(index,1)/info['fps'],frame
-                if index in chosen:
-                    face_samples[index]=list(record.faces)
-                index+=1
-        try:
-            for _,frame,regions,people,_ in _privacy_frames(decoded_frames(),record):
                 if i in chosen:
+                    faces,people=_face_observations(frame,detector)
+                    regions=_regions_from_faces(frame,faces)
                     boxes=[b for b,_ in regions];targets=chosen[i]
                     out=blur_regions(frame,regions,1.)
                     mask=mask_for(frame.shape,boxes)
                     assert np.array_equal(frame[~mask],out[~mask])
-                    result=dict(frame=i,people=people,face_regions=sum(m=='face' for _,m in regions),fallback_regions=sum(m=='fallback' for _,m in regions),expanded=measure(frame.shape,targets,boxes),face_only=measure(frame.shape,targets,face_samples.pop(i)))
+                    result=dict(frame=i,people=people,face_regions=len(regions),expanded=measure(frame.shape,targets,boxes),face_only=measure(frame.shape,targets,[f[:4] for f in faces]))
                     records.append(result)
                     if args.comparisons:
                         diag=frame.copy()
                         for x1,y1,x2,y2 in targets:cv2.rectangle(diag,(x1,y1),(x2-1,y2-1),(0,0,255),2)
-                        for (x1,y1,x2,y2),method in regions:cv2.rectangle(diag,(x1,y1),(x2-1,y2-1),(0,220,0) if method=='face' else (0,180,255),1)
+                        for (x1,y1,x2,y2),method in regions:cv2.rectangle(diag,(x1,y1),(x2-1,y2-1),(0,220,0),1)
                         tiles=[]
-                        for label,img in [('Original',frame),('Reference red / prediction green or amber',diag),('Blurred',out)]:
+                        for label,img in [('Original',frame),('Reference red / prediction green',diag),('Blurred',out)]:
                             tile=cv2.resize(img,(480,270));tile=cv2.copyMakeBorder(tile,24,0,0,0,cv2.BORDER_CONSTANT);cv2.putText(tile,f'{i}: {label}',(5,17),cv2.FONT_HERSHEY_SIMPLEX,.46,(255,255,255),1);tiles.append(tile)
                         rows.append(np.hstack(tiles))
                 i+=1

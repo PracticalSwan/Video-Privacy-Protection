@@ -1,4 +1,4 @@
-"""Local YOLO11n person and YuNet face detection for sequential BGR frames."""
+"""Local YOLO11s person and YuNet face detection for sequential BGR frames."""
 from pathlib import Path
 import math
 import warnings
@@ -172,7 +172,7 @@ class Detector:
             raise DetectionError(f'Invalid YOLO inference output: {exc}') from exc
 
     def detect_faces(self, roi: np.ndarray) -> list[Box]:
-        """Return face boxes relative to a person ROI; empty ROI returns []."""
+        """Return face boxes relative to the supplied image or ROI; empty ROI returns []."""
         w, h = _image_size(roi)
         if not w or not h:
             return []
