@@ -6,13 +6,13 @@ A local video privacy application using YOLO11s and YuNet. It detects faces acro
 
 Clone the source repository and acquire the current model weights (see below). Install [Python 3.11 (64-bit)](https://www.python.org/downloads/) with the Windows Python launcher and [FFmpeg](https://ffmpeg.org/download.html) on PATH (both ffmpeg and ffprobe). For example, FFmpeg can be installed using Windows Package Manager: `winget install --id Gyan.FFmpeg -e`. Reopen the terminal or File Explorer after installation if PATH has changed.
 
-Double-click `Run.cmd`. On the first run, it creates a local virtual environment and installs the pinned dependencies (internet access and several GB of free disk space are needed). The current source checkout requires the model assets described below. Open http://127.0.0.1:7860 in a browser. A GPU is optional; the verified CUDA PyTorch build also supports CPU inference.
+Double-click `Run.cmd`. The launcher creates a local virtual environment when needed, checks all pinned versions and dependency consistency at startup, and installs or repairs dependencies only when validation fails (internet access and several GB of free disk space are needed for installation). The current source checkout requires the model assets described below. Open http://127.0.0.1:7860 in a browser. A GPU is optional; the verified CUDA PyTorch build also supports CPU inference.
 
 For a GitHub source checkout without weights, obtain them using [models/README.md](models/README.md) first. To set up manually in PowerShell:
 
 ```powershell
 py -3.11 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install torch==2.9.1 torchvision==0.24.1 --index-url https://download.pytorch.org/whl/cu128
+.\.venv\Scripts\python.exe -m pip install torch==2.9.1+cu128 torchvision==0.24.1+cu128 --index-url https://download.pytorch.org/whl/cu128
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip check
 .\.venv\Scripts\python.exe app.py

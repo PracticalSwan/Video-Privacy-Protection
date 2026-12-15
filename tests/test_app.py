@@ -272,3 +272,62 @@ def test_stale_and_duplicate_submission_tokens(service, monkeypatch):
         assert process.call_count == 1
     finally:
         demo.close()
+
+
+def test_failed_original_preview_removes_partial_file(service, monkeypatch):
+    svc, uploads, _, _ = service
+    source = uploads / 'input.avi'
+    source.write_bytes(b'input')
+    monkeypatch.setattr(app, '_media_streams', lambda _: [
+        {'codec_type': 'video', 'index': 0, 'width': 160, 'height': 120}])
+    def failed_conversion(command, **kwargs):
+        Path(command[-1]).write_bytes(b'partial preview')
+        return Mock(returncode=1)
+    monkeypatch.setattr(app.subprocess, 'run', failed_conversion)
+    selection = svc.prepare_source(str(source))
+    assert selection['valid'] and selection['preview'] is None
+    assert not list(Path(selection['run']).iterdir())
+    assert source.read_bytes() == b'input'
+
+
+def test_failed_processed_preview_keeps_verified_export_only(service, monkeypatch):
+    svc, uploads, _, _ = service
+    source = uploads / 'input.mp4'
+    source.write_bytes(b'input')
+    monkeypatch.setattr(app, '_original_preview', lambda src, run: src)
+    def verified_process(src, dst, detector, **kwargs):
+        dst.write_bytes(b'verified export')
+        return {'pixel_format': 'yuv444p'}
+    def failed_conversion(command, **kwargs):
+        Path(command[-1]).write_bytes(b'partial preview')
+        raise app.subprocess.CalledProcessError(1, command)
+    monkeypatch.setattr(app, 'process_video', verified_process)
+    monkeypatch.setattr(app.subprocess, 'run', failed_conversion)
+    result = svc.process(str(source), 1., False)
+    assert result.preview is None
+    assert list(result.run_dir.iterdir()) == [result.output]
+    assert result.output.read_bytes() == b'verified export'
+    assert source.read_bytes() == b'input'
+
+
+
+def test_preview_collision_preserves_existing_file(tmp_path, monkeypatch):
+    preview = tmp_path / 'existing.mp4'
+    preview.write_bytes(b'existing')
+    converter = Mock()
+    monkeypatch.setattr(app.subprocess, 'run', converter)
+    with pytest.raises(FileExistsError):
+        app._convert_preview(['ffmpeg', str(preview)], preview)
+    assert preview.read_bytes() == b'existing'
+    converter.assert_not_called()
+
+
+def test_preview_timeout_removes_partial_file(tmp_path, monkeypatch):
+    preview = tmp_path / 'preview.mp4'
+    def timeout(command, **kwargs):
+        preview.write_bytes(b'partial')
+        raise app.subprocess.TimeoutExpired(command, 300)
+    monkeypatch.setattr(app.subprocess, 'run', timeout)
+    with pytest.raises(app.subprocess.TimeoutExpired):
+        app._convert_preview(['ffmpeg', str(preview)], preview)
+    assert not preview.exists()

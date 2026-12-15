@@ -35,6 +35,23 @@ class Result:
     preview: Path | None = None
 
 
+def _convert_preview(command, preview):
+    """Keep only a complete preview from a new, owned output path."""
+    if os.path.lexists(preview):
+        raise FileExistsError(f'Preview already exists: {preview}')
+    try:
+        result = subprocess.run(command, capture_output=True, timeout=300)
+        if result.returncode or not preview.is_file() or not preview.stat().st_size:
+            raise VideoProcessingError('Preview conversion failed')
+        return preview
+    except (VideoProcessingError, OSError, subprocess.SubprocessError):
+        try:
+            preview.unlink(missing_ok=True)
+        except OSError:
+            LOG.warning('Could not remove partial preview: %s', preview, exc_info=True)
+        raise
+
+
 def _original_preview(source, run):
     """Convert only the comparison preview when needed; never the actual input."""
     streams = _media_streams(source)
@@ -47,10 +64,7 @@ def _original_preview(source, run):
                '-protocol_whitelist', 'file', '-format_whitelist', MEDIA_FORMATS,
                '-i', str(source), '-map', f"0:{selected['index']}", '-an', '-c:v', 'libx264', '-preset', 'fast',
                '-crf', '23', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', '-movflags', '+faststart', str(preview)]
-    result = subprocess.run(command, capture_output=True, timeout=300)
-    if result.returncode or not preview.is_file() or not preview.stat().st_size:
-        raise VideoProcessingError('Original preview conversion failed')
-    return preview
+    return _convert_preview(command, preview)
 
 
 @dataclass(frozen=True)
@@ -119,7 +133,10 @@ class VideoService:
         path = Path(run_dir)
         if (not path.is_symlink() and path.resolve().parent == self.runs
                 and path.name.startswith('run-') and path.is_dir()):
-            shutil.rmtree(path, ignore_errors=True)
+            try:
+                shutil.rmtree(path)
+            except OSError:
+                LOG.warning('Could not discard owned video run: %s', path, exc_info=True)
 
     def _source_path(self, upload):
         if not upload:
@@ -200,8 +217,8 @@ class VideoService:
                     preview = run / 'processed-preview.mp4'
                     command = ['ffmpeg','-v','error','-xerror','-nostdin','-n','-protocol_whitelist','file','-i',str(output),'-map','0:v:0','-map','0:a?','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-c:v','libx264','-pix_fmt','yuv420p','-fps_mode','passthrough','-c:a','copy','-movflags','+faststart',str(preview)]
                     try:
-                        subprocess.run(command,check=True,capture_output=True,timeout=300)
-                    except (OSError,subprocess.SubprocessError):
+                        _convert_preview(command, preview)
+                    except (VideoProcessingError, OSError, subprocess.SubprocessError):
                         LOG.warning('Processed preview conversion failed; validated download remains available.')
                         preview = None
                 return Result(run, original, output, stats, preview)

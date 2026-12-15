@@ -98,12 +98,8 @@ def _face_observations(frame, detector):
 
 def estimate_regions(frame: np.ndarray, detector) -> list[Region]:
     """Return face-derived regions only; a valid miss never creates a mask."""
-    return _estimate_with_counts(frame, detector)[0]
-
-
-def _estimate_with_counts(frame, detector):
-    faces, people = _face_observations(frame, detector)
-    return _regions_from_faces(frame, faces), people, len(faces)
+    faces, _ = _face_observations(frame, detector)
+    return _regions_from_faces(frame, faces)
 
 
 def _regions_from_faces(frame, faces):
