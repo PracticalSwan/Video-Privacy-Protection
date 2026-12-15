@@ -408,10 +408,10 @@ def _mux_audio(video, source, destination, fps):
         raise VideoProcessingError('Audio mux failed: '+result.stderr.decode('utf-8', errors='replace')[-4000:])
 
 
-def process_video(input_path, output_path, detector, intensity=1.0, preserve_audio=False, progress=None):
+def process_video(input_path, output_path, detector, intensity=1.0, preserve_audio=False, progress=None, phase=None):
     """Process decodable local video; return only after validated publication."""
     try:
-        return _process_video(input_path, output_path, detector, intensity, preserve_audio, progress)
+        return _process_video(input_path, output_path, detector, intensity, preserve_audio, progress, phase)
     except FileExistsError:
         raise
     except (OSError, subprocess.SubprocessError) as exc:
@@ -423,7 +423,7 @@ def _source_signature(path):
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def _process_video(input_path, output_path, detector, intensity, preserve_audio, progress):
+def _process_video(input_path, output_path, detector, intensity, preserve_audio, progress, phase):
     """Process every CFR frame and publish only a verified H.264 MP4.
 
     Progress receives (processed_frames, preflight_decoded_frames). Returning
@@ -445,7 +445,7 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
             raise _CompatibilityRequired('Additional video container')
         info = _probe_video(source)
     except _CompatibilityRequired:
-        return _process_compatible(source, destination, detector, intensity, preserve_audio, progress, source_signature, started)
+        return _process_compatible(source, destination, detector, intensity, preserve_audio, progress, source_signature, started, phase)
     audio_bounds = None
     if preserve_audio and info['audio_streams']:
         audio_bounds = _audio_bounds(source, info)
@@ -461,7 +461,7 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
         try:
             if not cap.isOpened():
                 cap.release()
-                return _process_compatible(source, destination, detector, intensity, preserve_audio, progress, source_signature, started)
+                return _process_compatible(source, destination, detector, intensity, preserve_audio, progress, source_signature, started, phase)
             with tempfile.TemporaryFile() as errors:
                 command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-xerror', '-nostdin', '-n',
                            '-f', 'rawvideo', '-pixel_format', 'bgr24', '-video_size', f'{w}x{h}',
@@ -481,6 +481,8 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
                                     raise VideoProcessingError('Decoded geometry or frame count differs from preflight')
                                 yield Fraction(i, 1) / fps, frame
                                 i += 1
+                        if phase is not None:
+                            phase("frames", 0, total)
                         for _, frame, regions, people, faces in _privacy_frames(decoded_frames(), detector):
                             processed = blur_regions(frame, regions, intensity)
                             encoder.stdin.write(processed.tobytes())
@@ -504,6 +506,8 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
                     _stop_process(encoder)
         finally:
             cap.release()
+        if phase is not None:
+            phase('verify')
         if _source_signature(source) != source_signature:
             raise VideoProcessingError('Input video changed during processing; retry with an unchanged file')
         if audio_bounds is not None:
@@ -625,7 +629,7 @@ def _validate_media(source, output):
         raise VideoProcessingError('Encoded video does not preserve display rotation')
 
 
-def _process_compatible(source,destination,detector,intensity,preserve_audio,progress,signature,started):
+def _process_compatible(source,destination,detector,intensity,preserve_audio,progress,signature,started,phase):
     """Timestamp-aware encoding of each source frame, without CFR conversion."""
     import av
     info=_probe_media(source);w,h,total=info['width'],info['height'],info['frames']
@@ -680,6 +684,7 @@ def _process_compatible(source,destination,detector,intensity,preserve_audio,pro
                             if len(data)!=w*h*3:raise VideoProcessingError('Incomplete decoded frame stream')
                             frame=np.frombuffer(data,np.uint8).reshape(h,w,3)
                             yield pts*base, np.ascontiguousarray(np.rot90(frame,turn))
+                    if phase is not None:phase("frames",0,total)
                     for i,(stamp,upright,regions,people,faces) in enumerate(_privacy_frames(decoded_frames(),detector)):
                         processed=blur_regions(upright,regions,intensity)
                         encoded=av.VideoFrame.from_ndarray(np.ascontiguousarray(np.rot90(processed,-turn)),format='bgr24')
@@ -697,6 +702,7 @@ def _process_compatible(source,destination,detector,intensity,preserve_audio,pro
             except av.error.FFmpegError as exc:
                 raise VideoProcessingError(f'Timestamp-aware encoding failed: {exc}') from exc
             finally:_stop_process(decoder)
+        if phase is not None:phase('verify')
         if _source_signature(source)!=signature:raise VideoProcessingError('Input video changed during processing')
         if audio_bounds is not None:
             muxed=Path(directory)/'with_audio.mp4'

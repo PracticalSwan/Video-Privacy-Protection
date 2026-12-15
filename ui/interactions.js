@@ -45,6 +45,107 @@
       }
     }
   };
-  repairNames();
-  new MutationObserver(repairNames).observe(root,{childList:true,subtree:true});
+  // Keep the live region mounted when Gradio replaces the status HTML.
+  const live = document.createElement('div');
+  live.className = 'vpp-live';
+  live.setAttribute('role', 'status');
+  live.setAttribute('aria-live', 'polite');
+  live.setAttribute('aria-atomic', 'true');
+  root.append(live);
+  const status = () => root.querySelector('#status .vpp-status');
+  const isBusy = () => status()?.dataset.busy === 'true';
+  let lastNode, lastPhase, lastDetail, pending, pendingTimer, restoreFocus = false, scheduled = false;
+
+  function clearPending() {
+    pending = null;
+    clearTimeout(pendingTimer);
+    delete root.dataset.vppPending;
+  }
+  function beginPending(action) {
+    clearPending();
+    pending = action;
+    root.dataset.vppPending = 'true';
+    // A transport/queue rejection may never reach the backend. The server
+    // still validates submission tokens; this short UI guard is not a lock.
+    pendingTimer = setTimeout(clearPending, 10000);
+  }
+  function blocked(target) {
+    if (!(target instanceof Element)) return false;
+    if (isBusy() || pending === 'process' || pending === 'source')
+      return !!target.closest('#settings, #download');
+    return pending === 'settings' && !!target.closest('#process, #download');
+  }
+  function stop(event) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  root.addEventListener('pointerdown', event => {
+    if (!event.target.closest('#process')) restoreFocus = false;
+    if (blocked(event.target)) stop(event);
+  }, true);
+  root.addEventListener('keydown', event => {
+    if (event.key !== 'Tab' && event.key !== 'Escape' && blocked(event.target)) stop(event);
+  }, true);
+  root.addEventListener('focusin', event => {
+    if (event.target !== document.body && !event.target.closest('#process')) restoreFocus = false;
+  }, true);
+  root.addEventListener('click', event => {
+    if (blocked(event.target)) { stop(event); return; }
+    const process = event.target.closest('#process');
+    if (process && !process.disabled) {
+      restoreFocus = document.activeElement === process;
+      beginPending('process');
+    } else if (event.target.closest('#upload button') && !root.querySelector('#upload input[type=file]')) {
+      beginPending('source');
+    }
+  }, true);
+  root.addEventListener('change', event => {
+    if (event.target.matches('#upload input[type=file]') && event.target.files?.length)
+      beginPending('source');
+  }, true);
+  root.addEventListener('drop', event => {
+    if (!event.target.closest('#upload')) return;
+    if (blocked(event.target)) { stop(event); return; }
+    if (event.dataTransfer?.files.length) beginPending('source');
+  }, true);
+  root.addEventListener('input', event => {
+    if (event.target.closest('#intensity, #audio') && status()?.dataset.phase === 'complete')
+      beginPending('settings');
+  }, true);
+
+  function sync() {
+    scheduled = false;
+    repairNames();
+    const current = status();
+    if (!current) return;
+    const phase = current.dataset.phase;
+    const detail = current.querySelector('p')?.textContent;
+    // Native disabled controls lose focus. Restore it once Gradio has
+    // actually enabled the same control, unless the user moved elsewhere.
+    if (current.dataset.busy === 'false' && restoreFocus && !pending) {
+      const button = root.querySelector('#process');
+      if (button && !button.disabled) {
+        if (document.activeElement === document.body)
+          button.focus({preventScroll: true});
+        restoreFocus = false;
+      }
+    }
+    if (current === lastNode && phase === lastPhase && detail === lastDetail) return;
+    lastNode = current;
+    lastDetail = detail;
+    if (pending) clearPending();
+    // Announce actual phase changes, not every progress tick. The bar itself
+    // remains queryable with its current frame count by assistive technology.
+    if (phase !== lastPhase) {
+      lastPhase = phase;
+      live.textContent = current.querySelector('h2')?.textContent +
+        (current.dataset.busy === 'false' ? '. ' + current.querySelector('p')?.textContent : '');
+    }
+  }
+  sync();
+  new MutationObserver(() => {
+    // Microtasks also run when a browser tab is hidden or minimized.
+    if (!scheduled) { scheduled = true; queueMicrotask(sync); }
+  }).observe(root,{childList:true,subtree:true,characterData:true,
+                   attributes:true,attributeFilter:['data-phase','data-busy','disabled','aria-disabled']});
 }

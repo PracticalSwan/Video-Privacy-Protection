@@ -34,8 +34,12 @@ def test_sequential_cfr_export(source,tmp_path):
     dest=tmp_path/'processed.mp4'
     d=Mock(); d.detect_people.side_effect=[[],[(10,10,90,110,.9)],[],[(0,0,80,100,.9)],[],[]]
     d.detect_faces.side_effect=[[],[(30,20,50,45,.95)],[],[],[],[],[],[]]
-    progress=[]
-    stats=process_video(source,dest,d,1.0,progress=lambda done,total:progress.append((done,total)))
+    progress=[]; phases=[]
+    def phase(*args):
+        assert not dest.exists()
+        phases.append(args)
+    stats=process_video(source,dest,d,1.0,progress=lambda done,total:progress.append((done,total)),phase=phase)
+    assert phases==[('frames',0,6),('verify',)]
     assert stats['frames_processed']==6 and stats['person_detections']==2
     assert stats['face_detections']==1 and stats['face_regions']==1
     assert stats['elapsed_seconds']>0 and stats['processing_fps']>0
@@ -382,8 +386,12 @@ def test_person_only_does_not_mask_and_preserves_sequence(tmp_path, monkeypatch,
         actual.append(list(regions))
         return original(frame,regions,intensity)
     monkeypatch.setattr(processor,'blur_regions',capture)
-    progress=[]
-    stats=process_video(source,dest,d,progress=lambda i,n:progress.append((i,n)))
+    progress=[]; phases=[]
+    def phase(*args):
+        assert not dest.exists()
+        phases.append(args)
+    stats=process_video(source,dest,d,progress=lambda i,n:progress.append((i,n)),phase=phase)
+    assert phases==[('frames',0,10),('verify',)]
     assert [i for i,r in enumerate(actual) if r] == []
     assert stats['frames_processed']==10 and stats['person_detections']==1
     assert stats['face_regions']==0 and d.detect_people.call_count==10

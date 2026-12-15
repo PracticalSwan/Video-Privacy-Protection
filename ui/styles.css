@@ -140,3 +140,25 @@ body { margin: 0; }
 @media (max-width: 1023px) {
   gradio-app > .gradio-container { padding: 16px !important; }
 }
+
+
+/* One reserved progress surface; progress updates never resize the monitors. */
+#status { min-height: 114px; }
+.vpp-status h2 { margin-bottom: 4px; }
+.vpp-status p { min-height: 36px; }
+.vpp-progress { height: 6px; margin-top: 8px; border-radius: 4px; background: var(--v-track); overflow: hidden; }
+.vpp-progress.resting { visibility: hidden; }
+.vpp-progress > span { display: block; height: 100%; width: 100%; background: var(--v-action); transform: scaleX(var(--fraction, 0)); transform-origin: left center; border-radius: inherit; }
+.vpp-progress > .indeterminate { width: 30%; transform: translateX(-100%); animation: vpp-wait 1.5s ease-in-out infinite; }
+@keyframes vpp-wait { from { transform: translateX(-100%); } to { transform: translateX(335%); } }
+.vpp-live { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+/* Native queue/button fades must not reduce the contrast of enabled actions. */
+#process, #download, #download button, #download a { opacity: 1 !important; transition: none !important; }
+.gradio-container[data-vpp-pending="true"] #download { pointer-events: none; }
+@media (max-width: 600px) {
+  #status { min-height: 132px; }
+  .vpp-status p { min-height: 54px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vpp-progress > .indeterminate { animation: none; transform: translateX(116%); }
+}

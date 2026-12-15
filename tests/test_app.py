@@ -68,7 +68,7 @@ def test_callback_clears_download_on_failure(service, monkeypatch):
     svc,uploads,runs,_=service
     def fail(*args,**kwargs):raise VideoProcessingError('Invalid video')
     monkeypatch.setattr(svc,'process',fail)
-    states=list(app.run_ui(svc,None,1.,False,None,progress=lambda *a,**k:None))
+    states=list(app.run_ui(svc,None,1.,False,None))
     assert len(states)==2
     assert states[0][0:3]==(None,None,None)
     assert states[-1][0:3]==(None,None,None)
@@ -81,7 +81,7 @@ def test_corrupt_metadata_error_is_actionable(service, monkeypatch):
     def fail(*args, **kwargs):
         raise VideoProcessingError('FFprobe metadata failed: private temporary path')
     monkeypatch.setattr(svc, 'process', fail)
-    result = list(app.run_ui(svc, None, 1., False, None, progress=lambda *a, **k: None))[-1]
+    result = list(app.run_ui(svc, None, 1., False, None))[-1]
     assert 'damaged or unsupported' in result[3] and 'private temporary path' not in result[3]
     assert result[:3] == (None, None, None)
 
@@ -90,17 +90,22 @@ def test_progress_and_success_callback(service, monkeypatch):
     svc, uploads, runs, _ = service
     source = uploads / 'input.mp4'; source.write_bytes(b'input')
     def fake(src, dst, detector, **kwargs):
+        kwargs['phase']('frames', 0, 2)
         kwargs['progress'](1, 2); kwargs['progress'](2, 2)
+        kwargs['phase']('verify')
         dst.write_bytes(b'processed')
         return {'frames_processed': 2, 'width': 160, 'height': 120, 'fps': 10, 'person_detections': 1, 'face_detections': 1, 'face_regions': 1, 'recovered_regions': 0, 'elapsed_seconds': .2, 'processing_fps': 10, 'audio_preserved': False}
     monkeypatch.setattr(app, 'process_video', fake)
     monkeypatch.setattr(app, '_original_preview', lambda src, run: src)
-    events = []
-    result = list(app.run_ui(svc, str(source), 1., False, None, progress=lambda value, **kw: events.append((value, kw['desc']))))
+    monkeypatch.setattr(app, 'time', Mock(monotonic=lambda: 10.0))
+    result = list(app.run_ui(svc, str(source), 1., False, None))
     assert result[0][:3] == (None, None, None)
     assert result[-1][1] == result[-1][2] and Path(result[-1][2]).is_file()
     assert result[-1][3].startswith('Complete')
-    assert events == [(0, 'Validating input and loading models'), ((1, 2), 'Processing frame 1/2'), ((2, 2), 'Verifying output and preparing preview')]
+    phases = [r[3] for r in result[:-1]]
+    assert phases == [app.Phase('validate'), app.Phase('models'), app.Phase('preflight'),
+                      app.Phase('frames', 0, 2), app.Phase('frames', 2, 2), app.Phase('verify')]
+    assert all(r[2] == app.gr.skip() for r in result[1:-1])
 
 
 def test_odd_video_preview_and_download(service):
@@ -150,3 +155,120 @@ def test_prepare_source_preview_before_processing(service):
     assert not factory.called
     svc.discard(selection['run'])
     assert src.is_file() and not list(runs.iterdir())
+
+
+def test_inline_progress_is_honest():
+    html = app._status_html(app.Phase('frames', 2, 5))
+    assert 'data-phase="frames"' in html
+    assert 'aria-valuenow="2"' in html and 'aria-valuemax="5"' in html
+    assert '2 / 5 frames' in html
+    pending = app._status_html(app.Phase('verify'))
+    assert 'role="progressbar"' in pending and 'aria-valuenow' not in pending
+    assert 'Export ready' not in pending
+
+
+def test_source_preparation_reports_preview_phase(service, monkeypatch):
+    svc, uploads, _, _ = service
+    source = uploads / 'input.mp4'
+    source.write_bytes(b'input')
+    monkeypatch.setattr(app, '_media_streams', lambda _: [
+        {'codec_type': 'video', 'width': 160, 'height': 120}])
+    monkeypatch.setattr(app, '_original_preview', lambda source, run: source)
+    events = []
+    selection = svc.prepare_source(str(source), phase=events.append)
+    assert selection['valid'] and events == [app.Phase('source_preview')]
+
+
+
+def test_cached_model_and_source_preview_reused(service, monkeypatch):
+    svc, uploads, _, factory = service
+    source = uploads / 'input.mp4'
+    source.write_bytes(b'input')
+    monkeypatch.setattr(app, '_media_streams', lambda _: [
+        {'codec_type': 'video', 'width': 160, 'height': 120}])
+    preview = Mock(return_value=source)
+    monkeypatch.setattr(app, '_original_preview', preview)
+    selection = svc.prepare_source(str(source))
+    def fake(src, dst, detector, **kwargs):
+        kwargs['phase']('frames', 0, 2)
+        kwargs['progress'](2, 2)
+        kwargs['phase']('verify')
+        dst.write_bytes(b'processed')
+        return {'frames_processed': 2, 'width': 160, 'height': 120, 'fps': 10,
+                'person_detections': 1, 'face_detections': 1, 'face_regions': 1,
+                'recovered_regions': 0, 'elapsed_seconds': .2, 'processing_fps': 10,
+                'audio_preserved': False}
+    monkeypatch.setattr(app, 'process_video', fake)
+    first = list(app.run_ui(svc, str(source), 1., False, None, selection))
+    second = list(app.run_ui(svc, str(source), 2., False, first[-1][4], selection))
+    assert first[-1][3].startswith('Complete') and second[-1][3].startswith('Complete')
+    assert not any(r[3] == app.Phase('models') for r in second)
+    assert preview.call_count == factory.call_count == 1
+    assert Path(selection['run']).is_dir() and source.is_file()
+
+
+def test_stream_abandonment_discards_result():
+    discarded = []
+    def work(report):
+        report(app.Phase('verify'))
+        return 'owned result'
+    stream = app._work_updates(work, discarded.append)
+    assert next(stream) == app.Phase('verify')
+    stream.close()
+    assert discarded == ['owned result']
+
+
+def test_worker_exception_reaches_retry_state(service, monkeypatch):
+    svc, uploads, _, _ = service
+    source = uploads / 'input.mp4'
+    source.write_bytes(b'input')
+    def fail(src, dst, detector, **kwargs):
+        kwargs['phase']('frames', 0, 3)
+        raise VideoProcessingError('decode failed')
+    monkeypatch.setattr(app, 'process_video', fail)
+    states = list(app.run_ui(svc, str(source), 1., False, None))
+    assert states[-1][:3] == (None, None, None)
+    assert 'decode failed' in states[-1][3]
+    assert states[-1][4] is None
+    assert all(control['interactive'] for control in states[-1][-4:])
+
+
+
+
+def test_stale_and_duplicate_submission_tokens(service, monkeypatch):
+    svc, uploads, _, factory = service
+    source = uploads / 'input.mp4'
+    source.write_bytes(b'input')
+    monkeypatch.setattr(app, '_media_streams', lambda _: [
+        {'codec_type': 'video', 'width': 160, 'height': 120}])
+    monkeypatch.setattr(app, '_original_preview', lambda source, run: source)
+    def fake(src, dst, detector, **kwargs):
+        dst.write_bytes(b'processed')
+        return {'frames_processed': 2, 'width': 160, 'height': 120, 'fps': 10,
+                'person_detections': 1, 'face_detections': 1, 'face_regions': 1,
+                'recovered_regions': 0, 'elapsed_seconds': .2, 'processing_fps': 10,
+                'audio_preserved': False}
+    process = Mock(side_effect=fake)
+    monkeypatch.setattr(app, 'process_video', process)
+    demo = app.build_app(svc)
+    try:
+        handlers = {fn.fn.__name__: fn.fn for fn in demo.fns.values() if fn.fn}
+        chosen = list(handlers['choose'](str(source), None, None))
+        assert all(len(r) == 13 for r in chosen)
+        selected, token = chosen[-1][6], chosen[-1][-1]
+        states = list(handlers['execute'](str(source), 1., False, None, selected, token))
+        assert all(len(r) == 12 for r in states)
+        assert 'data-phase="complete"' in states[-1][3]
+        result, current, current_token = states[-1][4], states[-1][-2], states[-1][-1]
+        assert current_token != token
+        duplicate = list(handlers['execute'](str(source), 1., False, result, current, token))
+        assert duplicate == [tuple(app.gr.skip() for _ in range(12))]
+        assert process.call_count == factory.call_count == 1
+        assert Path(result).is_dir()
+        source.write_bytes(b'changed input')
+        changed = list(handlers['execute'](str(source), 1., False, result, current, current_token))
+        assert 'selected video changed' in changed[-1][3]
+        assert 'data-phase="error"' in changed[-1][3]
+        assert process.call_count == 1
+    finally:
+        demo.close()

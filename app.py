@@ -4,19 +4,22 @@ import base64
 from html import escape
 import logging
 import os
+import queue
+import time
 import shutil
 import subprocess
 import tempfile
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import uuid4
 
 import gradio as gr
 from gradio.processing_utils import video_is_playable
 
 from detector import Detector, DetectionError
 from processor import (MIN_INTENSITY, MAX_INTENSITY, VIDEO_EXTENSIONS, MEDIA_FORMATS,
-                       VideoProcessingError, process_video, _media_streams)
+                       VideoProcessingError, process_video, _media_streams, _source_signature)
 
 TITLE = 'Video Privacy Protection'
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -50,6 +53,56 @@ def _original_preview(source, run):
     return preview
 
 
+@dataclass(frozen=True)
+class Phase:
+    name: str
+    done: int | None = None
+    total: int | None = None
+
+
+def _work_updates(work, abandon):
+    """Bridge blocking local media work to Gradio's generator."""
+    updates = queue.SimpleQueue()
+    last_frame = 0.0
+
+    def report(phase):
+        nonlocal last_frame
+        now = time.monotonic()
+        if phase.name == 'frames':
+            if phase.done not in (0, phase.total) and now - last_frame < .25:
+                return
+            last_frame = now
+        updates.put(('phase', phase))
+
+    def worker():
+        try:
+            updates.put(('result', work(report)))
+        except BaseException as exc:
+            updates.put(('error', exc))
+
+    thread = threading.Thread(target=worker, name='vpp-media-work')
+    thread.start()
+    delivered = False
+    try:
+        while True:
+            kind, value = updates.get()
+            if kind == 'phase':
+                yield value
+            elif kind == 'error':
+                raise value
+            else:
+                delivered = True
+                return value
+    finally:
+        # Keep ownership of model work until it finishes, even on cancellation.
+        thread.join()
+        if not delivered:
+            while not updates.empty():
+                kind, value = updates.get()
+                if kind == 'result':
+                    abandon(value)
+
+
 class VideoService:
     """Serialize model use; keep each output in an independently owned directory."""
     def __init__(self, uploads, runs, device='auto', detector_factory=Detector):
@@ -78,15 +131,18 @@ class VideoService:
             raise ValueError('The uploaded video is missing or empty.')
         return source
 
-    def prepare_source(self, upload):
+    def prepare_source(self, upload, phase=None):
         """Validate the selected local video and prepare a separate source preview."""
         source = self._source_path(upload)
+        signature = _source_signature(source)
         streams = _media_streams(source)
         videos = [v for v in streams if v['codec_type'] == 'video' and not v.get('disposition', {}).get('attached_pic')]
         if not videos:
             raise ValueError('Select a file containing a video stream.')
         video = next((v for v in videos if v.get('disposition', {}).get('default')), videos[0])
         metadata = f"{video.get('width', '—')} × {video.get('height', '—')}"
+        if phase is not None:
+            phase(Phase('source_preview'))
         run = Path(tempfile.mkdtemp(prefix='run-source-', dir=self.runs))
         try:
             try:
@@ -94,15 +150,20 @@ class VideoService:
             except (VideoProcessingError, OSError, subprocess.SubprocessError):
                 LOG.warning('Selected source preview unavailable; processing may still be possible.')
                 preview = None
-            return dict(valid=True, path=str(source), run=str(run),
+            if _source_signature(source) != signature:
+                raise VideoProcessingError('Input video changed during preview preparation.')
+            return dict(valid=True, path=str(source), run=str(run), signature=signature,
                         preview=str(preview) if preview else None, metadata=metadata,
                         duration=video.get('duration'))
         except BaseException:
             self.discard(run)
             raise
 
-    def process(self, upload, intensity, preserve_audio, progress=None):
+    def process(self, upload, intensity, preserve_audio, progress=None, phase=None, selected=None):
         source = self._source_path(upload)
+        if selected is not None and (str(source) != selected['path'] or
+                                     _source_signature(source) != selected['signature']):
+            raise ValueError('The selected video changed. Select it again before processing.')
         if source.suffix.lower() not in VIDEO_EXTENSIONS:
             if not any(s['codec_type']=='video' and not s.get('disposition',{}).get('attached_pic') for s in _media_streams(source)):
                 raise ValueError('Select a local video file containing a video stream.')
@@ -112,20 +173,30 @@ class VideoService:
             run = Path(tempfile.mkdtemp(prefix='run-', dir=self.runs))
             try:
                 if self.detector is None:
+                    if phase is not None:
+                        phase(Phase('models'))
                     self.detector = self.factory(self.device)
+                if phase is not None:
+                    phase(Phase('preflight'))
                 output = run / 'processed.mp4'
                 stats = process_video(source, output, self.detector, intensity=intensity,
-                                      preserve_audio=preserve_audio, progress=progress)
+                                      preserve_audio=preserve_audio, progress=progress,
+                                      phase=(lambda *args: phase(Phase(*args))) if phase else None)
                 if not output.is_file() or not output.stat().st_size:
                     raise VideoProcessingError('No validated processed output was produced.')
                 stats['device'] = self.detector.device
-                try:
-                    original = _original_preview(source, run)
-                except (VideoProcessingError, OSError, subprocess.SubprocessError) as exc:
-                    LOG.warning('Original preview unavailable: %s', exc)
-                    original = None
+                if selected is not None:
+                    original = Path(selected['preview']) if selected.get('preview') else None
+                else:
+                    try:
+                        original = _original_preview(source, run)
+                    except (VideoProcessingError, OSError, subprocess.SubprocessError) as exc:
+                        LOG.warning('Original preview unavailable: %s', exc)
+                        original = None
                 preview = output
                 if stats.get('pixel_format') == 'yuv444p':
+                    if phase is not None:
+                        phase(Phase('output_preview'))
                     preview = run / 'processed-preview.mp4'
                     command = ['ffmpeg','-v','error','-xerror','-nostdin','-n','-protocol_whitelist','file','-i',str(output),'-map','0:v:0','-map','0:a?','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-c:v','libx264','-pix_fmt','yuv420p','-fps_mode','passthrough','-c:a','copy','-movflags','+faststart',str(preview)]
                     try:
@@ -140,18 +211,45 @@ class VideoService:
 
 
 def _status_html(message):
-    if message.startswith('Complete'):
-        title, style = 'Export ready', 'success'
-    elif message.startswith('Processing failed'):
-        title, style = 'Unable to process', 'error'
-    elif message.startswith('Preparing'):
-        title, style = 'Preparing video', ''
-    elif message.startswith('Ready'):
-        title, style = 'Ready to process', ''
+    if isinstance(message, Phase):
+        phase = message.name
+        title, detail = {
+            'validate': ('Validating file', 'Checking the selected local video.'),
+            'source_preview': ('Preparing source preview', 'Preparing browser-compatible playback.'),
+            'models': ('Preparing models', 'Loading local detection models.'),
+            'preflight': ('Checking video', 'Validating frame geometry and timestamps.'),
+            'frames': ('Processing frames', 'Applying face privacy masks.'),
+            'verify': ('Verifying output', 'Checking encoded video, frame count and timing.'),
+            'output_preview': ('Preparing processed preview', 'Preparing browser-compatible playback.'),
+        }[phase]
+        attrs = 'aria-label="Video processing progress"'
+        determinate = (phase == 'frames' and message.total is not None
+                       and message.done is not None and 0 <= message.done <= message.total
+                       and message.total > 0)
+        if determinate:
+            attrs += f' aria-valuemin="0" aria-valuenow="{message.done}" aria-valuemax="{message.total}"'
+            detail = f'{message.done} / {message.total} frames'
+            fill = f'<span style="--fraction:{message.done / message.total:.6f}"></span>'
+        else:
+            fill = '<span class="indeterminate"></span>'
+        bar = f'<div class="vpp-progress" role="progressbar" {attrs}>{fill}</div>'
+        style = ''
+        busy = 'true'
     else:
-        title, style = 'Ready', ''
-    return (f'<section class="vpp-status {style}" role="status" aria-live="polite">'
-            f'<h2>{title}</h2><p>{escape(message)}</p></section>')
+        detail = message
+        busy = 'false'
+        bar = '<div class="vpp-progress resting" aria-hidden="true"></div>'
+        if message.startswith('Complete'):
+            title, style, phase = 'Export ready', 'success', 'complete'
+        elif message.startswith('Processing failed'):
+            title, style, phase = 'Unable to process', 'error', 'error'
+        elif message.startswith('Ready to process'):
+            title, style, phase = 'Ready to process', '', 'ready'
+        else:
+            title, style, phase = 'Ready', '', 'idle'
+    return (f'<section class="vpp-status {style}" data-phase="{phase}" data-busy="{busy}" '
+            f'role="region" aria-label="Processing status">'
+            f'<h2>{title}</h2><p>{escape(detail)}</p>{bar}</section>')
 
 
 def _stats_html(stats=None):
@@ -185,17 +283,29 @@ def _ui_css():
     return face + chr(10) + (PROJECT_ROOT/'ui/styles.css').read_text(encoding='utf-8')
 
 
-def run_ui(service, upload, intensity, preserve_audio, previous, progress):
-    """Clear stale media before work; publish all successful outputs together."""
+def run_ui(service, upload, intensity, preserve_audio, previous, selected=None):
+    """Stream status only while working; publish verified outputs together."""
     disabled = tuple(gr.update(interactive=False) for _ in range(4))
     enabled = tuple(gr.update(interactive=True) for _ in range(4))
-    yield (None, None, None, 'Preparing video and models...', None, '', *disabled)
+    yield (None, None, None, Phase('validate'), None, '', *disabled)
     service.discard(previous)
     try:
-        progress(0, desc='Validating input and loading models')
-        def report(done, total):
-            progress((done, total), desc=f'Processing frame {done}/{total}' if done < total else 'Verifying output and preparing preview')
-        result = service.process(upload, intensity, preserve_audio, progress=report)
+        def work(report):
+            return service.process(upload, intensity, preserve_audio,
+                                   progress=lambda done, total: report(Phase('frames', done, total)),
+                                   phase=report, selected=selected)
+
+        stream = _work_updates(work, abandon=lambda result: service.discard(result.run_dir))
+        try:
+            while True:
+                phase = next(stream)
+                yield (gr.skip(), gr.skip(), gr.skip(), phase, gr.skip(), gr.skip(),
+                       *(gr.skip() for _ in range(4)))
+        except StopIteration as finished:
+            result = finished.value
+        finally:
+            stream.close()
+
         status = 'Complete. Review the processed video before sharing.'
         if result.original is None:
             status += ' Original preview unavailable; verified export is ready.'
@@ -258,35 +368,66 @@ def build_app(service):
         state = gr.State(None, time_to_live=86400, delete_callback=service.discard)
         selection = gr.State(None, time_to_live=86400,
                              delete_callback=lambda v: service.discard(v['run']) if v else None)
+        # A client snapshot token rejects stale or duplicate queued process requests.
+        # It is not an authorization credential; input paths are still validated.
+        revision = gr.Textbox(value='', visible=False, elem_id='source-revision')
         outputs = [original, processed, download, status, state, stats, upload, intensity, audio, process]
 
-        def execute(file, strength, keep_audio, previous, selected, progress=gr.Progress()):
-            if not selected or not selected.get('valid') or not file or Path(file).resolve() != Path(selected['path']):
+        def execute(file, strength, keep_audio, previous, selected, token):
+            if not selected or not selected.get('valid') or token != selected.get('revision'):
+                # An older browser request must not clear a newer result.
+                yield tuple(gr.skip() for _ in range(len(outputs) + 2))
+                return
+            if not file or Path(file).resolve() != Path(selected['path']):
+                service.discard(previous)
                 yield (gr.skip(), None, gr.update(value=None, interactive=False),
                        _status_html('Processing failed: Select a valid video.'), None, _stats_html(),
                        gr.update(interactive=True), gr.update(interactive=True),
-                       gr.update(interactive=True), gr.update(interactive=False))
+                       gr.update(interactive=True), gr.update(interactive=False), gr.skip(), gr.skip())
                 return
-            for values in run_ui(service, file, strength, keep_audio, previous, progress):
+            for values in run_ui(service, file, strength, keep_audio, previous, selected):
                 values = list(values)
                 # The selected source preview has its own lifetime; changing settings
                 # or failing an export must not discard it.
                 values[0] = gr.skip()
-                values[2] = gr.update(value=values[2], interactive=bool(values[2]))
+                if not isinstance(values[3], Phase) or values[3].name == 'validate':
+                    values[2] = gr.update(value=values[2], interactive=bool(values[2]))
+                    values[5] = values[5] or _stats_html()
+                is_final = not isinstance(values[3], Phase)
                 values[3] = _status_html(values[3])
-                values[5] = values[5] or _stats_html()
-                yield tuple(values)
+                if is_final:
+                    selected = dict(selected, revision=uuid4().hex)
+                    yield (*values, selected, selected['revision'])
+                else:
+                    yield (*values, gr.skip(), gr.skip())
 
         def choose(file, previous, selected):
+            empty = (None, None, gr.update(value=None, interactive=False))
+            hint = '<p class="vpp-note">MP4, AVI, MOV, MKV and more</p>'
+            disabled = tuple(gr.update(interactive=False) for _ in range(4))
+            enabled = tuple(gr.update(interactive=True) for _ in range(3))
+            if file:
+                yield (*empty, _status_html(Phase('validate')), None, _stats_html(), None, hint, *disabled, '')
             service.discard(previous)
             if selected:
                 service.discard(selected['run'])
-            empty = (None, None, gr.update(value=None, interactive=False))
             if not file:
-                return (*empty, _status_html('Upload a video to begin.'), None, _stats_html(),
-                        None, '<p class="vpp-note">MP4, AVI, MOV, MKV and more</p>', gr.update(interactive=False))
+                yield (*empty, _status_html('Upload a video to begin.'), None, _stats_html(),
+                       None, hint, *enabled, gr.update(interactive=False), '')
+                return
             try:
-                selected = service.prepare_source(file)
+                stream = _work_updates(lambda report: service.prepare_source(file, phase=report),
+                                       abandon=lambda result: service.discard(result['run']))
+                try:
+                    while True:
+                        phase = next(stream)
+                        yield (*(gr.skip() for _ in range(3)), _status_html(phase),
+                               *(gr.skip() for _ in range(9)))
+                except StopIteration as finished:
+                    selected = finished.value
+                finally:
+                    stream.close()
+                selected = dict(selected, revision=uuid4().hex)
                 message = 'Ready to process. Adjust settings or process the video.'
                 if not selected['preview']:
                     message += ' Source preview unavailable.'
@@ -296,23 +437,24 @@ def build_app(service):
                         info += f" · {float(selected['duration']):.1f} s"
                 except (ValueError, TypeError):
                     pass
-                return (selected['preview'], None, gr.update(value=None, interactive=False),
-                        _status_html(message), None, _stats_html(), selected,
-                        f'<p class="vpp-note">{escape(info)}</p>', gr.update(interactive=True))
-            except (ValueError, VideoProcessingError, OSError, subprocess.SubprocessError):
+                yield (selected['preview'], None, gr.update(value=None, interactive=False),
+                       _status_html(message), None, _stats_html(), selected,
+                       f'<p class="vpp-note">{escape(info)}</p>', *enabled, gr.update(interactive=True), selected['revision'])
+            except Exception:
                 LOG.warning('Selected source rejected', exc_info=True)
-                return (*empty, _status_html('Processing failed: Cannot read the selected video. It may be damaged or unsupported.'),
-                        None, _stats_html(), None, '<p class="vpp-note">Select a supported video.</p>', gr.update(interactive=False))
+                yield (*empty, _status_html('Processing failed: Cannot read the selected video. It may be damaged or unsupported.'),
+                       None, _stats_html(), None, '<p class="vpp-note">Select a supported video.</p>',
+                       *enabled, gr.update(interactive=False), '')
 
         def clear_results(previous, selected):
             service.discard(previous)
             message = 'Ready to process. Settings changed.' if selected else 'Upload a video to begin.'
             return None, gr.update(value=None, interactive=False), _status_html(message), None, _stats_html()
 
-        process.click(execute, [upload, intensity, audio, state, selection], outputs,
-                      concurrency_limit=1, concurrency_id='video', trigger_mode='once', api_visibility='private')
+        process.click(execute, [upload, intensity, audio, state, selection, revision], outputs+[selection, revision],
+                      concurrency_limit=1, concurrency_id='video', trigger_mode='once', api_visibility='private', show_progress='hidden')
         for event in (upload.upload, upload.clear):
-            event(choose, [upload, state, selection], outputs[:6]+[selection, source_meta, process],
+            event(choose, [upload, state, selection], outputs[:6]+[selection, source_meta, upload, intensity, audio, process, revision],
                   concurrency_id='video', concurrency_limit=1, api_visibility='private', show_progress='hidden')
         for event in (intensity.input, audio.input):
             event(clear_results, [state, selection], outputs[1:6], concurrency_id='video',
