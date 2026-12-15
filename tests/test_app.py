@@ -51,7 +51,7 @@ def test_success_unique_runs_and_lazy_model(service, monkeypatch):
     svc, uploads, runs, factory = service
     source = uploads / 'good.mp4'; source.write_bytes(b'input')
     def fake(src,dst,detector,**kwargs):
-        dst.write_bytes(b'processed');return {'frames_processed':2,'width':160,'height':120,'fps':10,'person_detections':1,'face_detections':1,'face_regions':1,'elapsed_seconds':.2,'processing_fps':10,'audio_preserved':False}
+        dst.write_bytes(b'processed');return {'frames_processed':2,'width':160,'height':120,'fps':10,'person_detections':1,'face_detections':1,'face_regions':1,'recovered_regions':0,'elapsed_seconds':.2,'processing_fps':10,'audio_preserved':False}
     monkeypatch.setattr(app,'process_video',fake)
     monkeypatch.setattr(app,'_original_preview',lambda source,run:source)
     first=svc.process(str(source),1.0,False);second=svc.process(str(source),2.0,False)
@@ -92,7 +92,7 @@ def test_progress_and_success_callback(service, monkeypatch):
     def fake(src, dst, detector, **kwargs):
         kwargs['progress'](1, 2); kwargs['progress'](2, 2)
         dst.write_bytes(b'processed')
-        return {'frames_processed': 2, 'width': 160, 'height': 120, 'fps': 10, 'person_detections': 1, 'face_detections': 1, 'face_regions': 1, 'elapsed_seconds': .2, 'processing_fps': 10, 'audio_preserved': False}
+        return {'frames_processed': 2, 'width': 160, 'height': 120, 'fps': 10, 'person_detections': 1, 'face_detections': 1, 'face_regions': 1, 'recovered_regions': 0, 'elapsed_seconds': .2, 'processing_fps': 10, 'audio_preserved': False}
     monkeypatch.setattr(app, 'process_video', fake)
     monkeypatch.setattr(app, '_original_preview', lambda src, run: src)
     events = []

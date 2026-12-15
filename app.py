@@ -114,7 +114,7 @@ def _stats_text(stats):
     return (f"Frames processed: {stats['frames_processed']}\n"
             f"Resolution: {stats['width']} x {stats['height']} | Average FPS: {stats['fps']:.3g}\n"
             f"Person detections: {stats['person_detections']} | Face detections: {stats['face_detections']}\n"
-            f"Face regions: {stats['face_regions']}\n"
+            f"Face regions: {stats['face_regions']} | Recovered regions: {stats['recovered_regions']}\n"
             f"Device: {stats['device'].upper()} | Audio: {'preserved' if stats['audio_preserved'] else 'removed / absent'}\n"
             f"Elapsed: {stats['elapsed_seconds']:.2f} s | Processing: {stats['processing_fps']:.2f} FPS\n"
             "Counts are frame-level occurrences, not unique people."

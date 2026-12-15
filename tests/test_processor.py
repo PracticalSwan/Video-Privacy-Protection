@@ -198,14 +198,17 @@ def test_narrow_blur_obscures_detail_along_long_axis(transpose):
     np.testing.assert_array_equal(out[~mask], frame[~mask])
 
 
-def test_no_temporal_recovery_before_b14(frame):
+def test_face_gap_recovery_expires_and_does_not_leak_jobs(frame):
     from fractions import Fraction
     from processor import _privacy_frames
     d = stub([], [[(0,10,20,40,.9)], [], []])
     stamps = [Fraction(0), Fraction(1,30), Fraction(1)]
     result = list(_privacy_frames(((t,frame) for t in stamps),d))
     assert [x[0] for x in result] == stamps
-    assert [len(x[2]) for x in result] == [1,0,0]
+    assert [len(x[2]) for x in result] == [1,1,0]
+    assert result[1][2][0][1] == 'recovered'
+    assert result[1][4] == 0
+    assert list(_privacy_frames([(Fraction(0),frame)],stub([], [[]])))[0][2] == []
 
 
 def test_independent_face_when_person_detector_misses(frame):

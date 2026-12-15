@@ -389,3 +389,19 @@ def test_person_only_does_not_mask_and_preserves_sequence(tmp_path, monkeypatch,
     assert stats['face_regions']==0 and d.detect_people.call_count==10
     assert progress==[(i,10) for i in range(1,11)]
     assert timestamps(dest)==pytest.approx(timestamps(source),abs=1e-5)
+
+@pytest.mark.parametrize("extension", ["mp4", "mkv"])
+def test_recovery_count_and_timing_across_export_paths(tmp_path, extension):
+    source = tmp_path / ("static." + extension)
+    timing = ["-vf", r"setpts=if(lt(N\,4)\,N\,N+10)/30/TB", "-fps_mode", "vfr"] if extension == "mkv" else []
+    ffmpeg("-f","lavfi","-i","testsrc=size=160x120:rate=30",
+           "-vf","loop=loop=9:size=1:start=0" if not timing else r"loop=loop=9:size=1:start=0,setpts=if(lt(N\,4)\,N\,N+10)/30/TB",
+           "-frames:v","10","-fps_mode","vfr","-c:v","libx264","-pix_fmt","yuv420p",source)
+    d=Mock();d.detect_people.return_value=[]
+    d.detect_faces.side_effect=[[(20,20,80,80,.95)]]+[[] for _ in range(9)]
+    dest=tmp_path/"result.mp4"
+    stats=process_video(source,dest,d)
+    assert stats["frames_processed"]==10
+    assert stats["face_regions"]==1 and stats["face_detections"]==1
+    assert stats["recovered_regions"]==(3 if extension=="mkv" else 4)
+    assert timestamps(dest)==pytest.approx(timestamps(source),abs=1e-5)

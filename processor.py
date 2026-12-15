@@ -15,6 +15,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from tracker import FaceTracker
+
 Bounds = tuple[int, int, int, int]
 Region = tuple[Bounds, str]
 
@@ -115,10 +117,16 @@ def _regions_from_faces(frame, faces):
 
 
 def _privacy_frames(frames, detector):
-    """Yield each original timestamp and current-frame face masks in order."""
+    """Yield sequential face masks using a fresh tracker for this video."""
+    tracker = FaceTracker()
     for stamp, frame in frames:
-        regions, people, faces = _estimate_with_counts(frame, detector)
-        yield stamp, frame, regions, people, faces
+        faces, people = _face_observations(frame, detector)
+        observations = tracker.update(stamp, frame, faces)
+        regions = []
+        for obs in observations:
+            bounds, _ = _regions_from_faces(frame, [(*obs.box, 1.)])[0]
+            regions.append((bounds, 'recovered' if obs.recovered else 'face'))
+        yield stamp, frame, regions, people, len(faces)
 
 
 def _kernel(w: int, h: int, intensity: float) -> int:
@@ -142,7 +150,7 @@ def blur_regions(frame: np.ndarray, regions: list[Region], intensity: float = 1.
         raise ValueError(f'Blur intensity must be between {MIN_INTENSITY} and {MAX_INTENSITY}')
     boxes = set()
     for bounds, method in regions:
-        if method != 'face':
+        if method not in ('face', 'recovered'):
             raise ValueError(f'Unknown privacy-region method: {method}')
         clipped = _clip(bounds, w, h)
         if clipped is not None:
@@ -413,7 +421,7 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
     w, h, total = info['width'], info['height'], info['frames']
     fps = info['fps']
     stats = {'frames_processed': 0, 'person_detections': 0, 'face_detections': 0,
-             'face_regions': 0, 'width': w, 'height': h,
+             'face_regions': 0, 'recovered_regions': 0, 'width': w, 'height': h,
              'fps': float(fps), 'fps_fraction': str(fps), 'audio_preserved': False}
     with tempfile.TemporaryDirectory(prefix='.privacy-', dir=destination.parent) as directory:
         temporary = Path(directory) / 'video.mp4'
@@ -448,6 +456,7 @@ def _process_video(input_path, output_path, detector, intensity, preserve_audio,
                             stats['person_detections'] += people
                             stats['face_detections'] += faces
                             stats['face_regions'] += sum(method == 'face' for _, method in regions)
+                            stats['recovered_regions'] += sum(method == 'recovered' for _, method in regions)
                             if progress is not None:
                                 progress(stats['frames_processed'], total)
                         if stats['frames_processed'] != total:
@@ -590,7 +599,7 @@ def _process_compatible(source,destination,detector,intensity,preserve_audio,pro
     info=_probe_media(source);w,h,total=info['width'],info['height'],info['frames']
     scale=_timing_scale(info);base=Fraction(1,scale)
     pix_fmt='yuv444p' if w%2 or h%2 else 'yuv420p'
-    stats=dict(frames_processed=0,person_detections=0,face_detections=0,face_regions=0,
+    stats=dict(frames_processed=0,person_detections=0,face_detections=0,face_regions=0,recovered_regions=0,
                width=w,height=h,fps=float(info['fps']),fps_fraction=str(info['fps']),audio_preserved=False,
                timing='source timestamps',pixel_format=pix_fmt,video_index=info['index'],
                inferred_timestamps=info['inferred_timestamps'])
@@ -646,6 +655,7 @@ def _process_compatible(source,destination,detector,intensity,preserve_audio,pro
                         mux(stream.encode(encoded))
                         stats['frames_processed']+=1;stats['person_detections']+=people;stats['face_detections']+=faces
                         stats['face_regions']+=sum(m=='face' for _,m in regions)
+                        stats['recovered_regions']+=sum(m=='recovered' for _,m in regions)
                         if progress is not None:progress(i+1,total)
                         if time.perf_counter()-started>ENCODE_TIMEOUT:raise VideoProcessingError('Video processing timed out')
                     if decoder.stdout.read(1):raise VideoProcessingError('Unexpected extra decoded frames')
