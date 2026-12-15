@@ -18,7 +18,7 @@ py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe app.py
 ```
 
-Upload a video, select blur intensity, process, preview and download. Download the result before closing the app. Use `--device cpu` to force CPU; the default selects CUDA if available. Audio is removed by default; preserving audio can reveal identity.
+Upload a video, review the original preview, adjust blur strength, process and download. The responsive workspace includes light and dark modes. Download the result before closing the app. Use `--device cpu` to force CPU; the default selects CUDA if available. Audio is removed by default; preserving audio can reveal identity.
 
 Upload ordinary local videos directly: MP4, AVI, MOV, MKV, WebM, WMV, MPEG, FLV, TS and other supported single-file containers. FFmpeg automatically decodes and preprocesses frames; variable frame timing, rotation, odd dimensions, non-square pixels and interlacing are handled without manual conversion. The H.264 MP4 download preserves coded frame dimensions and frame rate; variable-rate presentation timestamps are preserved when representable, while nominal CFR may normalize container timestamp rounding. Browser previews may be padded or converted separately. Audio is removed by default. Corrupt, encrypted, unsupported codecs, irreconcilable timestamps or changing coded dimensions can still fail explicitly. Available disk space and processing limits apply. Review every output before sharing; blur is not guaranteed anonymization.
 
@@ -32,4 +32,4 @@ Acquire the current YOLO11s and YuNet weights before running tests. The historic
 
 ## License
 
-Copyright (c) 2026 Sithu Win San. Original project code is available under [MIT](LICENSE). The integrated application using Ultralytics YOLO is distributed under [AGPL-3.0](LICENSE-AGPL) in accordance with [Ultralytics licensing](https://www.ultralytics.com/license); MIT does not override those obligations. Third-party components retain their own licenses. See [model licenses](models/README.md).
+Copyright (c) 2026 Sithu Win San. Original project code is available under [MIT](LICENSE). The integrated application using Ultralytics YOLO is distributed under [AGPL-3.0](LICENSE-AGPL) in accordance with [Ultralytics licensing](https://www.ultralytics.com/license); MIT does not override those obligations. Third-party components retain their own licenses. See [model licenses](models/README.md). Inter v4.1 is bundled under the [SIL Open Font License 1.1](ui/fonts/OFL.txt) from the [official Inter repository](https://github.com/rsms/inter/tree/v4.1).

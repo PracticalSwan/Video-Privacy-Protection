@@ -123,3 +123,30 @@ def test_upload_nonstandard_extension(service):
     source=uploads/'movie.data'
     subprocess.run(['ffmpeg','-v','error','-n','-f','lavfi','-i','testsrc2=size=160x120:rate=5','-frames:v','3','-c:v','libx264','-f','mp4',str(source)],check=True)
     assert svc.process(str(source),1.,False).stats['frames_processed']==3
+
+
+def test_prepare_source_is_local_and_rejects_corrupt_without_loading_model(service, tmp_path):
+    svc, uploads, runs, factory = service
+    outside = tmp_path / 'outside.mp4'
+    outside.write_bytes(b'private')
+    bad = uploads / 'bad.mp4'
+    bad.write_bytes(b'not video')
+    with pytest.raises(ValueError, match='upload'):
+        svc.prepare_source(str(outside))
+    with pytest.raises(VideoProcessingError):
+        svc.prepare_source(str(bad))
+    assert not factory.called and not list(runs.iterdir())
+
+
+def test_prepare_source_preview_before_processing(service):
+    import subprocess
+    svc, uploads, runs, factory = service
+    src = uploads / 'source.avi'
+    subprocess.run(['ffmpeg','-v','error','-n','-f','lavfi','-i',
+                    'testsrc2=size=160x120:rate=5','-frames:v','3','-c:v','mpeg4',str(src)],check=True)
+    selection = svc.prepare_source(str(src))
+    assert selection['valid'] and Path(selection['preview']).is_file()
+    assert selection['metadata'] == '160 × 120'
+    assert not factory.called
+    svc.discard(selection['run'])
+    assert src.is_file() and not list(runs.iterdir())
