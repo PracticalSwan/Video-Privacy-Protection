@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from detector import DetectionError
-from processor import estimate_regions, blur_regions
+from processor import estimate_regions, blur_regions, _render_regions
 
 
 @pytest.fixture
@@ -35,7 +35,7 @@ def test_clipped_and_invalid_faces(frame):
     d = stub([], [[(-10, -5, 20, 20, .9), (10,10,10,20,.9),
                    (119,99,125,105,.8), (0,0,5,5,float('nan')),
                    (0,0,5,5,1.5), (float('inf'),0,5,5,.9)]])
-    assert estimate_regions(frame, d) == [((0,0,22,22),'face'), ((118,98,120,100),'face')]
+    assert estimate_regions(frame, d) == [((0,0,20,20),'face'), ((119,99,120,100),'face')]
 
 
 def test_empty_and_degenerate_people(frame):
@@ -54,10 +54,10 @@ def test_detector_error_propagates(frame):
 def test_exterior_unchanged_and_input_immutable(frame):
     original = frame.copy()
     regions = [((10, 15, 50, 60), 'face'), ((40, 40, 70, 70), 'face')]
-    result = blur_regions(frame, regions, 1.0)
-    mask = np.zeros(frame.shape[:2], bool)
-    mask[15:60, 10:50] = True
-    mask[40:70, 40:70] = True
+    result, alpha = _render_regions(frame, regions, 1.0)
+    mask = alpha > 0
+    assert np.all(alpha[15:60,10:50] == 1)
+    assert np.all(alpha[40:70,40:70] == 1)
     np.testing.assert_array_equal(result[~mask], frame[~mask])
     np.testing.assert_array_equal(frame, original)
     assert np.any(result[mask] != frame[mask])
@@ -72,10 +72,12 @@ def test_empty_regions_copy(frame):
 
 
 def test_tiny_average_and_clipping(frame):
-    result = blur_regions(frame, [((-2, 0, 2, 8), 'face')], 1.0)
-    expected = np.rint(frame[:8, :2].mean(axis=(0, 1))).astype(np.uint8)
-    assert np.all(result[:8, :2] == expected)
-    np.testing.assert_array_equal(result[:, 2:], frame[:, 2:])
+    result, alpha = _render_regions(frame, [((-2, 0, 2, 8), 'face')], 1.0)
+    assert np.all(alpha[:8,:2] == 1)
+    np.testing.assert_array_equal(result[alpha==0],frame[alpha==0])
+    tiny, a = _render_regions(frame,[((0,0,1,8),'face')])
+    assert np.all(a[:8,:1]==1)
+    assert np.unique(tiny[:8,:1].reshape(-1,3),axis=0).shape[0]==1
 
 
 def test_intensity_reduces_texture(frame):
@@ -105,7 +107,9 @@ def test_duplicate_and_disjoint_regions(frame):
     b = ((80, 60, 120, 100), 'face')
     out = blur_regions(frame, [a, b, a], 1.0)
     np.testing.assert_array_equal(out, blur_regions(frame, [a, b], 1.0))
-    np.testing.assert_array_equal(out[30:60], frame[30:60])
+    _, alpha = _render_regions(frame,[a,b])
+    np.testing.assert_array_equal(out[alpha==0],frame[alpha==0])
+    assert not alpha[45,60]
 
 
 def test_noncontiguous_frame_and_extreme_kernel_sizes(frame):
@@ -117,7 +121,8 @@ def test_noncontiguous_frame_and_extreme_kernel_sizes(frame):
     sliced = frame[:, ::2]
     out = blur_regions(sliced, [((1, 1, 30, 45), 'face')], 3.0)
     assert out.shape == sliced.shape
-    np.testing.assert_array_equal(out[45:], sliced[45:])
+    _, alpha = _render_regions(sliced,[((1,1,30,45),'face')],3.0)
+    np.testing.assert_array_equal(out[alpha==0],sliced[alpha==0])
 
 
 def test_invalid_region_method(frame):
@@ -167,9 +172,10 @@ def test_actual_frames(name, expected_face, real_detector):
     for (x1, y1, x2, y2), method in regions:
         assert 0 <= x1 < x2 <= frame.shape[1] and 0 <= y1 < y2 <= frame.shape[0]
         mask[y1:y2, x1:x2] = True
-    out = blur_regions(frame, regions, 1.0)
+    out, alpha = _render_regions(frame, regions, 1.0)
     assert out.shape == frame.shape and out.dtype == frame.dtype
-    np.testing.assert_array_equal(out[~mask], frame[~mask])
+    assert np.all(alpha[mask]==1)
+    np.testing.assert_array_equal(out[alpha==0], frame[alpha==0])
     if mask.any():
         assert np.any(out[mask] != frame[mask])
 
@@ -192,10 +198,10 @@ def test_narrow_blur_obscures_detail_along_long_axis(transpose):
     out = blur_regions(frame,[(region,'face')])
     point = (210,50) if not transpose else (50,210)
     assert out[point][0] < 120
-    mask = np.zeros(frame.shape[:2],bool)
+    _, alpha = _render_regions(frame,[(region,'face')])
     x,y,X,Y = region
-    mask[y:Y,x:X] = True
-    np.testing.assert_array_equal(out[~mask], frame[~mask])
+    assert np.all(alpha[y:Y,x:X]==1)
+    np.testing.assert_array_equal(out[alpha==0], frame[alpha==0])
 
 
 def test_face_gap_recovery_expires_and_does_not_leak_jobs(frame):
@@ -231,3 +237,34 @@ def test_full_frame_scaled_coordinates():
     faces, _ = _face_observations(frame,d)
     assert d.detect_faces.call_args.args[0].shape == (720,1280,3)
     assert faces == [(15,30,45,60,.9)]
+
+def test_rounded_feathered_mask_visible_behavior():
+    # Random texture: outer bounding-box corners
+    # must be untouched and the center must lose high-frequency detail.
+    frame = np.random.default_rng(7).integers(0,256,(160,160,3),dtype=np.uint8)
+    out = blur_regions(frame,[((50,50,110,110),'face')])
+    assert np.array_equal(out[31,31],frame[31,31])
+    assert np.any(out[80,32:50] != frame[80,32:50])
+    assert np.any(out[50:110,50:110] != frame[50:110,50:110])
+
+def test_opaque_core_overlap_does_not_restore_pixels(frame):
+    a=((10,20,40,60),'face')
+    b=((25,25,75,85),'recovered')
+    solo, aa = _render_regions(frame,[a])
+    other, ab = _render_regions(frame,[b])
+    output, alpha = _render_regions(frame,[b,a,a])
+    np.testing.assert_array_equal(alpha,np.maximum(aa,ab))
+    # A's opaque core must remain its blurred candidate, even when B overlaps.
+    np.testing.assert_array_equal(output[aa==1],solo[aa==1])
+    np.testing.assert_array_equal(output[alpha==0],frame[alpha==0])
+    np.testing.assert_array_equal(output,blur_regions(frame,[a,b]))
+    assert np.any((alpha>0)&(alpha<1))
+
+
+def test_clipped_ellipse_preserves_original_geometry():
+    frame=np.random.default_rng(1).integers(0,256,(100,80,3),dtype=np.uint8)
+    _,alpha=_render_regions(frame,[((-20,20,30,80),'face')])
+    wide=np.pad(frame,((0,0),(40,0),(0,0)),mode='edge')
+    _,reference=_render_regions(wide,[((20,20,70,80),'face')])
+    np.testing.assert_allclose(alpha,reference[:,40:],atol=1e-6)
+    assert np.all(alpha[20:80,:30]==1)

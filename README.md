@@ -1,6 +1,6 @@
 # Video Privacy Protection
 
-A local video privacy application using YOLO11s and YuNet. It detects faces across the entire frame and inside padded person regions, merges duplicate observations, and applies adaptive Gaussian blur only around detected faces. People without detected faces do not automatically receive masks. A short-lived face tracker smooths observations and may recover a recently missed face using local visual evidence; recovery expires after 150 ms or five missed frames. Processing is local; small, occluded or missed faces can still expose identity. Review every output before sharing.
+A local video privacy application using YOLO11s and YuNet. It detects faces across the entire frame and inside padded person regions, merges duplicate observations, and applies adaptive Gaussian blur with fully blurred elliptical facial cores and smooth feathered edges. People without detected faces do not automatically receive masks. A short-lived face tracker smooths observations and may recover a recently missed face using local visual evidence; recovery expires after 150 ms or five missed frames. Processing is local; small, occluded or missed faces can still expose identity. Review every output before sharing.
 
 ## Run (Windows)
 

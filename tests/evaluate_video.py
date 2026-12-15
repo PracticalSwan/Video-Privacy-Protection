@@ -1,4 +1,4 @@
-"""Historical rectangle evaluation; reference boxes must be marked before inference. Not the active face-polygon protocol."""
+"""Historical rectangle-reference evaluation with current opaque-core measurements; reference boxes must be marked before inference. Not the active face-polygon protocol."""
 import argparse
 import hashlib
 import json
@@ -11,7 +11,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from detector import Detector
-from processor import _face_observations, _regions_from_faces, blur_regions, process_video, _probe_video
+from processor import _face_observations, _regions_from_faces, _render_regions, process_video, _probe_video
 
 MISS_THRESHOLD = .90
 
@@ -26,9 +26,10 @@ def mask_for(shape, boxes):
     return mask
 
 
-def measure(shape, targets, boxes):
+def measure(shape, targets, boxes=None, *, predicted=None):
     target = mask_for(shape, targets)
-    predicted = mask_for(shape, boxes)
+    if predicted is None:
+        predicted = mask_for(shape, boxes)
     covered = int((target & predicted).sum())
     pixels = int(target.sum())
     masked = int(predicted.sum())
@@ -121,10 +122,9 @@ def main():
                     faces,people=_face_observations(frame,detector)
                     regions=_regions_from_faces(frame,faces)
                     boxes=[b for b,_ in regions];targets=chosen[i]
-                    out=blur_regions(frame,regions,1.)
-                    mask=mask_for(frame.shape,boxes)
-                    assert np.array_equal(frame[~mask],out[~mask])
-                    result=dict(frame=i,people=people,face_regions=len(regions),expanded=measure(frame.shape,targets,boxes),face_only=measure(frame.shape,targets,[f[:4] for f in faces]))
+                    out,alpha=_render_regions(frame,regions,1.)
+                    assert np.array_equal(frame[alpha==0],out[alpha==0])
+                    result=dict(frame=i,people=people,face_regions=len(regions),expanded=measure(frame.shape,targets,predicted=alpha==1),face_only=measure(frame.shape,targets,[f[:4] for f in faces]))
                     records.append(result)
                     if args.comparisons:
                         diag=frame.copy()

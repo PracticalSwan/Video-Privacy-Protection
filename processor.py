@@ -47,7 +47,7 @@ def _clip(bounds, w: int, h: int) -> Bounds | None:
 FULL_FRAME_FACE_SIZE = 1280
 PERSON_ROI_PADDING = .15
 FACE_NMS_IOU = .50
-FACE_MARGIN = .10
+FEATHER_FRACTION = .15
 
 
 def _face_iou(a, b):
@@ -110,9 +110,9 @@ def _regions_from_faces(frame, faces):
     w, h = _frame_size(frame)
     regions = []
     for x, y, X, Y, _ in faces:
-        dx, dy = FACE_MARGIN*(X-x), FACE_MARGIN*(Y-y)
-        region = _clip((x-dx, y-dy, X+dx, Y+dy), w, h)
-        regions.append((region, 'face'))
+        region = _clip((x, y, X, Y), w, h)
+        if region is not None:
+            regions.append((region, 'face'))
     return regions
 
 
@@ -138,41 +138,73 @@ def _kernel(w: int, h: int, intensity: float) -> int:
     return min(limit, max(3, 2 * int(.5 * short * intensity / 2) + 1))
 
 
-def blur_regions(frame: np.ndarray, regions: list[Region], intensity: float = 1.0) -> np.ndarray:
-    """Return a new frame; only pixels inside the union of regions may change.
-
-    Apply overlapping regions in deterministic small-to-large order using the
-    already blurred output, never restoring original pixels. Exact duplicate
-    bounds are processed once. Intensity range is [0.5, 3.0], default 1.0.
-    """
+def _mask_tiles(frame, regions):
+    """Yield clipped support and alpha; ellipse geometry precedes support clipping."""
     w, h = _frame_size(frame)
-    if isinstance(intensity, bool) or not isinstance(intensity, Real) or not MIN_INTENSITY <= intensity <= MAX_INTENSITY:
-        raise ValueError(f'Blur intensity must be between {MIN_INTENSITY} and {MAX_INTENSITY}')
     boxes = set()
     for bounds, method in regions:
         if method not in ('face', 'recovered'):
             raise ValueError(f'Unknown privacy-region method: {method}')
-        clipped = _clip(bounds, w, h)
-        if clipped is not None:
-            boxes.add(clipped)
+        if _clip(bounds, w, h) is not None:
+            boxes.add(tuple(map(float, bounds)))
+    for x, y, X, Y in sorted(boxes, key=lambda b: ((b[2]-b[0])*(b[3]-b[1]), b)):
+        cx, cy = (x+X)/2, (y+Y)/2
+        # Circumscribe the entire confirmed/tracked face rectangle, including
+        # its corners. Feather only outside this fully opaque core.
+        rx, ry = (X-x)/math.sqrt(2), (Y-y)/math.sqrt(2)
+        ox, oy = rx/(1-FEATHER_FRACTION), ry/(1-FEATHER_FRACTION)
+        support = _clip((cx-ox, cy-oy, cx+ox, cy+oy), w, h)
+        if support is None:
+            continue
+        a,b,c,d = support
+        xx = (np.arange(a,c,dtype=np.float32)+.5-cx)/ox
+        yy = (np.arange(b,d,dtype=np.float32)+.5-cy)/oy
+        radius = np.sqrt(yy[:,None]**2+xx[None,:]**2)
+        t = np.clip((1-radius)/FEATHER_FRACTION, 0, 1)
+        alpha = t*t*(3-2*t)
+        yield support, alpha, min(X-x,Y-y)
+
+
+def _render_regions(frame, regions, intensity=1.0):
+    """Return rendered frame and the actual maximum-alpha union.
+
+    Every pixel is blended from the original and one blurred candidate.
+    Highest alpha wins; ties keep the smaller face's candidate. A feather
+    cannot replace a fully opaque core with a partially original pixel.
+    """
+    w,h = _frame_size(frame)
+    if isinstance(intensity, bool) or not isinstance(intensity, Real) or not MIN_INTENSITY <= intensity <= MAX_INTENSITY:
+        raise ValueError(f'Blur intensity must be between {MIN_INTENSITY} and {MAX_INTENSITY}')
     output = frame.copy()
-    for x1, y1, x2, y2 in sorted(boxes, key=lambda b: ((b[2]-b[0])*(b[3]-b[1]), b)):
-        roi = output[y1:y2, x1:x2]
-        rw, rh = x2-x1, y2-y1
-        # Scale each dimension independently, so a narrow crop still
-        # obscures coarse detail along its long axis. Bound both work axes.
-        sw, sh = min(rw, 240), min(rh, 240)
-        kx, ky = _kernel(sw, sw, 1.8 * float(intensity)), _kernel(sh, sh, 1.8 * float(intensity))
-        if not kx or not ky:
-            roi[:] = np.rint(roi.mean(axis=(0, 1))).astype(np.uint8)
+    union = np.zeros((h,w),np.float32)
+    for (x,y,X,Y),alpha,short in _mask_tiles(frame,regions):
+        current = union[y:Y,x:X]
+        replace = alpha > current
+        if not replace.any():
+            continue
+        roi = frame[y:Y,x:X]
+        rw,rh = X-x,Y-y
+        sw,sh = min(rw,240),min(rh,240)
+        kx,ky = _kernel(sw,sw,1.8*float(intensity)),_kernel(sh,sh,1.8*float(intensity))
+        if short < 3 or not kx or not ky:
+            blurred = np.broadcast_to(np.rint(roi.mean(axis=(0,1))).astype(np.uint8),roi.shape)
         else:
-            resize = (sw, sh) != (rw, rh)
-            work = cv2.resize(roi, (sw, sh), interpolation=cv2.INTER_AREA) if resize else np.ascontiguousarray(roi)
-            blurred = cv2.GaussianBlur(work, (kx, ky), .14 * sw * float(intensity),
-                                       sigmaY=.14 * sh * float(intensity),
-                                       borderType=cv2.BORDER_REPLICATE | cv2.BORDER_ISOLATED)
-            roi[:] = cv2.resize(blurred, (rw, rh), interpolation=cv2.INTER_LINEAR) if resize else blurred
-    return output
+            resize = (sw,sh)!=(rw,rh)
+            work = cv2.resize(roi,(sw,sh),interpolation=cv2.INTER_AREA) if resize else np.ascontiguousarray(roi)
+            blurred = cv2.GaussianBlur(work,(kx,ky),.14*sw*float(intensity),
+                                      sigmaY=.14*sh*float(intensity),
+                                      borderType=cv2.BORDER_REPLICATE | cv2.BORDER_ISOLATED)
+            if resize:
+                blurred = cv2.resize(blurred,(rw,rh),interpolation=cv2.INTER_LINEAR)
+        weight = alpha[replace,None]
+        output[y:Y,x:X][replace] = np.rint(roi[replace]*(1-weight)+blurred[replace]*weight).astype(np.uint8)
+        current[replace] = alpha[replace]
+    return output,union
+
+
+def blur_regions(frame: np.ndarray, regions: list[Region], intensity: float = 1.0) -> np.ndarray:
+    """Blur fully opaque facial cores and smoothly feather their outer edges."""
+    return _render_regions(frame,regions,intensity)[0]
 
 
 PROBE_TIMEOUT = 300
