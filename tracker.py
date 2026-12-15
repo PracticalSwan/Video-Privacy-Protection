@@ -9,7 +9,7 @@ import numpy as np
 MAX_GAP = Fraction(3, 20)
 MAX_MISSES = 5
 MATCH_IOU = .25
-EMA_ALPHA = .65
+EMA_ALPHA = .45  # Frozen by B20 matched development comparisons.
 
 
 def iou(a, b):

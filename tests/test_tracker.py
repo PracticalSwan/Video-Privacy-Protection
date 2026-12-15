@@ -80,3 +80,12 @@ def test_textureless_patch_not_recovered_and_reset_on_nonmonotonic_pts():
     assert t.update(Fraction(1,30),f,[])==[]
     f=frame();t.update(Fraction(2,30),f,[face(30)])
     assert t.update(Fraction(2,30),f,[])==[]
+
+
+def test_frozen_ema_uses_selected_30fps_weight():
+    f=frame()
+    t=FaceTracker()
+    t.update(Fraction(0),f,[face(30)])
+    observation=t.update(Fraction(1,30),f,[face(36)])[0]
+    np.testing.assert_allclose(observation.smooth[:2], (32.7,30))
+    assert observation.box[0]<=36 and observation.box[2]>=66
