@@ -63,7 +63,7 @@ def _original_preview(source, run):
     command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-xerror', '-nostdin', '-n',
                '-protocol_whitelist', 'file', '-format_whitelist', MEDIA_FORMATS,
                '-i', str(source), '-map', f"0:{selected['index']}", '-an', '-c:v', 'libx264', '-preset', 'fast',
-               '-crf', '23', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', '-movflags', '+faststart', str(preview)]
+               '-crf', '23', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2', '-pix_fmt', 'yuv420p', '-enc_time_base', 'demux', '-fps_mode', 'passthrough', '-movflags', '+faststart', str(preview)]
     return _convert_preview(command, preview)
 
 
@@ -215,7 +215,7 @@ class VideoService:
                     if phase is not None:
                         phase(Phase('output_preview'))
                     preview = run / 'processed-preview.mp4'
-                    command = ['ffmpeg','-v','error','-xerror','-nostdin','-n','-protocol_whitelist','file','-i',str(output),'-map','0:v:0','-map','0:a?','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-c:v','libx264','-pix_fmt','yuv420p','-fps_mode','passthrough','-c:a','copy','-movflags','+faststart',str(preview)]
+                    command = ['ffmpeg','-v','error','-xerror','-nostdin','-n','-protocol_whitelist','file','-i',str(output),'-map','0:v:0','-map','0:a?','-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-c:v','libx264','-pix_fmt','yuv420p','-enc_time_base','demux','-fps_mode','passthrough','-c:a','copy','-movflags','+faststart',str(preview)]
                     try:
                         _convert_preview(command, preview)
                     except (VideoProcessingError, OSError, subprocess.SubprocessError):

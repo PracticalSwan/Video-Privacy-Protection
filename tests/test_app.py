@@ -331,3 +331,31 @@ def test_preview_timeout_removes_partial_file(tmp_path, monkeypatch):
     with pytest.raises(app.subprocess.TimeoutExpired):
         app._convert_preview(['ffmpeg', str(preview)], preview)
     assert not preview.exists()
+
+
+def test_burst_vfr_preview_preserves_frame_timestamps(service):
+    import subprocess
+    from processor import _probe_media
+    svc, uploads, _, factory = service
+    src = uploads / 'burst.mp4'
+    subprocess.run(['ffmpeg','-v','error','-n','-f','lavfi','-i',
+                    'testsrc=size=161x121:rate=100','-frames:v','8',
+                    '-vf',r'settb=1/1000,setpts=if(lt(N\,3)\,N*100\,200+(N-2)*10)',
+                    '-enc_time_base','1/1000','-fps_mode','passthrough',
+                    '-c:v','libx264','-bf','0','-pix_fmt','yuv444p',
+                    '-movie_timescale','1000',str(src)],check=True)
+    selection = svc.prepare_source(str(src))
+    assert selection['valid'] and selection['preview'] is not None
+    source, preview = _probe_media(src), _probe_media(selection['preview'])
+    assert preview['frames'] == source['frames'] == 8
+    assert preview['times'] == source['times']
+    assert (preview['width'],preview['height']) == (162,122)
+    assert not factory.called
+    factory.return_value.detect_people.return_value = []
+    factory.return_value.detect_faces.return_value = []
+    result = svc.process(str(src), 1., False, selected=selection)
+    exported, padded = _probe_media(result.output), _probe_media(result.preview)
+    assert exported['times'] == padded['times'] == source['times']
+    assert exported['frames'] == padded['frames'] == 8
+    assert (exported['width'], exported['height']) == (161,121)
+    assert (padded['width'], padded['height']) == (162,122)
