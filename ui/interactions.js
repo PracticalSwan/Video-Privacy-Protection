@@ -14,19 +14,68 @@
     setTheme(false);
     toggle.addEventListener('click', () => setTheme(root.dataset.vppTheme !== 'dark'));
   }
+  // Gradio's progress element is mouse-only. Keep its player and use a
+  // native range input for the same timeline, including keyboard seeking.
+  const mediaNames = [['original','Original unprotected video'],['processed','Processed video']];
+  const setLabel = (node, label) => {
+    if (node && node.getAttribute('aria-label') !== label) node.setAttribute('aria-label', label);
+  };
+  function syncMedia(panel, name) {
+    const video = panel.querySelector('video');
+    if (!video) return;
+    setLabel(video, name);
+    const play = panel.querySelector('[data-vpp-play], [aria-label="play-pause-replay-button"]');
+    if (play) {
+      play.dataset.vppPlay = '';
+      setLabel(play, (video.paused ? 'Play ' : 'Pause ') + name.toLowerCase());
+    }
+    const full = panel.querySelector('[data-vpp-full], [aria-label="full-screen"]');
+    if (full) {
+      full.dataset.vppFull = '';
+      setLabel(full, 'Toggle full screen for ' + name.toLowerCase());
+    }
+    setLabel(panel.querySelector('.volume-button'), 'Adjust volume for ' + name.toLowerCase());
+    const progress = panel.querySelector('.controls progress');
+    if (!progress) return;
+    let seek = progress.parentElement.querySelector('.vpp-seek');
+    if (!seek) {
+      seek = document.createElement('input');
+      seek.type = 'range';
+      seek.className = 'vpp-seek';
+      seek.min = '0';
+      seek.step = '0.1';
+      setLabel(seek, 'Seek ' + name.toLowerCase());
+      progress.before(seek);
+    }
+    progress.classList.add('vpp-replaced-seek');
+    const valid = Number.isFinite(video.duration) && video.duration > 0;
+    if (seek.disabled === valid) seek.disabled = !valid;
+    seek.max = valid ? String(video.duration) : '1';
+    seek.value = valid ? String(video.currentTime) : '0';
+    seek.setAttribute('aria-valuetext', video.currentTime.toFixed(1) + ' seconds');
+  }
+  root.addEventListener('input', event => {
+    if (!event.target.matches('.vpp-seek')) return;
+    const video = event.target.closest('#original,#processed')?.querySelector('video');
+    if (video && Number.isFinite(video.duration))
+      video.currentTime = Math.min(video.duration, Math.max(0, Number(event.target.value)));
+  }, true);
+  for (const event of ['loadedmetadata','durationchange','timeupdate','play','pause','ended']) {
+    root.addEventListener(event, e => {
+      if (e.target.tagName !== 'VIDEO') return;
+      const panel = e.target.closest('#original,#processed');
+      const name = mediaNames.find(([id]) => id === panel?.id)?.[1];
+      if (name) syncMedia(panel, name);
+    }, true);
+  }
   // Gradio's native video/file widgets rerender on input/output updates.
   // Name the real media groups and upload control, not their decorative icons.
   const repairNames = () => {
-    for (const [id, name] of [['original','Original unprotected video'],['processed','Processed video']]) {
+    for (const [id, name] of mediaNames) {
       const panel = root.querySelector('#'+id);
       if (!panel) continue;
       for (const node of panel.querySelectorAll('div[aria-label]:not([role])')) node.setAttribute('role','group');
-      for (const seek of panel.querySelectorAll('[role="progressbar"]')) {
-        if (!seek.closest('[data-testid="status-tracker"]') && !seek.getAttribute('aria-label'))
-          seek.setAttribute('aria-label', name + ' playback position');
-      }
-      const v = panel.querySelector('video');
-      if (v && v.getAttribute('aria-label') !== name) v.setAttribute('aria-label',name);
+      syncMedia(panel, name);
     }
     const upload = root.querySelector('#upload');
     if (upload) {
@@ -37,6 +86,7 @@
         if (link.getAttribute('aria-label') !== label) link.setAttribute('aria-label',label);
       }
       for (const b of upload.querySelectorAll('button')) {
+        b.removeAttribute('aria-dropeffect');
         const text = b.innerText.trim();
         if (text && /upload|drop/i.test(text)) {
           const label = text.replace(/\s+/g,' ');

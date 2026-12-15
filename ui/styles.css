@@ -23,7 +23,7 @@ body { margin: 0; }
   --font: Inter, Arial, sans-serif; --body-text-size: 14px; --body-text-weight: 400;
   background: var(--v-canvas) !important; color: var(--v-text);
   font-family: Inter, Arial, sans-serif !important;
-  min-height: 100vh; max-width: none !important; padding: 24px !important;
+  min-height: 100vh; max-width: none !important; padding: clamp(16px, 2vw, 24px) !important;
   box-sizing: border-box;
 }
 .gradio-container[data-vpp-theme="dark"] {
@@ -90,7 +90,6 @@ body { margin: 0; }
 .gradio-container :is(button,a,input,summary):focus-visible { outline: 2px solid var(--v-focus) !important; outline-offset: 2px; }
 @media (max-width: 1279px) { #workspace { grid-template-columns: 264px minmax(0,1fr); } }
 @media (max-width: 1023px) {
-  .gradio-container { padding: 16px !important; }
   #workspace { grid-template-columns: minmax(0,1fr); gap: 12px !important; }
   #status { order: -1; }
   #comparison { grid-template-columns: minmax(0,1fr); }
@@ -137,9 +136,6 @@ body { margin: 0; }
   #settings .form { gap: 4px; }
 }
 
-@media (max-width: 1023px) {
-  gradio-app > .gradio-container { padding: 16px !important; }
-}
 
 
 /* One reserved progress surface; progress updates never resize the monitors. */
@@ -161,4 +157,19 @@ body { margin: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .vpp-progress > .indeterminate { animation: none; transform: translateX(116%); }
+}
+
+
+/* Keep the native Gradio controls operable at narrow widths and on keyboard focus. */
+#original .controls:focus-within, #processed .controls:focus-within { opacity: 1 !important; visibility: visible !important; }
+#original .controls .icon, #processed .controls .icon { flex: 0 0 24px !important; width: 24px !important; min-width: 24px; min-height: 24px; }
+#original .controls .inner, #processed .controls .inner { min-width: 0; }
+#original .controls .time, #processed .controls .time { flex-shrink: 0; font-size: 11px; }
+.vpp-seek { flex: 1 1 0; width: 0; min-width: 24px; height: 24px; accent-color: var(--v-action); cursor: pointer; }
+progress.vpp-replaced-seek { display: none !important; }
+.gradio-container [role=button]:focus-visible { outline: 2px solid var(--v-focus) !important; outline-offset: 2px; }
+#upload a.download-link { display: inline-flex; align-items: center; min-height: 24px; }
+#upload .icon-button:focus-visible { outline-offset: -2px; }
+@media (max-width: 360px) {
+  #stats { min-height: 290px; }
 }
