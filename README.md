@@ -2,6 +2,12 @@
 
 A local video privacy application using YOLO11s and YuNet. It detects faces across the entire frame and inside padded person regions, merges duplicate observations, and applies adaptive Gaussian blur with fully blurred elliptical facial cores and smooth feathered edges. People without detected faces do not automatically receive masks. A short-lived face tracker smooths observations and may recover a recently missed face using local visual evidence; recovery expires after 150 ms or five missed frames. Processing is local; small, occluded or missed faces can still expose identity. Review every output before sharing.
 
+## Release scope and limitations
+
+This is a best-effort face-blurring application, not a certified anonymization tool. The v1.0.0 release is functionally qualified on the frozen YOLO11s and YuNet baseline; the final local regression passed 167 tests. Evaluation identified substantial missed detections and incomplete facial coverage, especially for small, crowded and occluded faces. Privacy-quality research targets were not met or fully measured. The project is released with these known limitations, not as a privacy-qualified system. Review the entire output and use additional manual redaction when necessary. Do not rely on this application as the sole safeguard for sensitive footage.
+
+The release contains project source, setup instructions, tests and licensed UI assets only. Obtain the required pretrained models separately from the pinned upstream sources below. Private footage, processed videos, local research records and model binaries are not included.
+
 ## Run (Windows)
 
 Clone the source repository and acquire the current model weights (see below). Install [Python 3.11 (64-bit)](https://www.python.org/downloads/) with the Windows Python launcher and [FFmpeg](https://ffmpeg.org/download.html) on PATH (both ffmpeg and ffprobe). For example, FFmpeg can be installed using Windows Package Manager: `winget install --id Gyan.FFmpeg -e`. Reopen the terminal or File Explorer after installation if PATH has changed.
